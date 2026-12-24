@@ -31,6 +31,8 @@ public enum SnapshotRunner {
                 let framed = SnapshotBackdrop(isDark: scheme == .dark, padding: 28) {
                     PanelView(model: model)
                         .environment(\.colorScheme, scheme)
+                        .environment(\.controlActiveState, .key)
+                        .tint(Color(red: 0.16, green: 0.45, blue: 0.96))
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -69,6 +71,8 @@ public enum SnapshotRunner {
                         Divider().opacity(0.6)
                         SettingsView(model: settingsModel, initialTab: tab)
                             .environment(\.colorScheme, scheme)
+                            .environment(\.controlActiveState, .key)
+                            .tint(Color(red: 0.16, green: 0.45, blue: 0.96))
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
@@ -97,6 +101,7 @@ public enum SnapshotRunner {
         settle: TimeInterval
     ) -> Bool {
         let appearance = NSAppearance(named: appearanceName)
+        NSApp.activate(ignoringOtherApps: true)
         let host = NSHostingView(rootView: view)
         host.appearance = appearance
         host.layoutSubtreeIfNeeded()
@@ -107,7 +112,7 @@ public enum SnapshotRunner {
         }
         host.frame = NSRect(origin: .zero, size: size)
 
-        let window = NSWindow(
+        let window = KeyableWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
             backing: .buffered,
@@ -118,7 +123,7 @@ public enum SnapshotRunner {
         window.isOpaque = true
         window.backgroundColor = .windowBackgroundColor
         window.contentView = host
-        window.orderFrontRegardless()
+        window.makeKeyAndOrderFront(nil)
 
         host.needsLayout = true
         host.layoutSubtreeIfNeeded()
@@ -205,4 +210,9 @@ private struct SnapshotBackdrop<Content: View>: View {
         }
         .fixedSize()
     }
+}
+
+private final class KeyableWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }

@@ -22,7 +22,7 @@ public struct PanelView: View {
             footer
         }
         .padding(14)
-        .frame(width: 348)
+        .frame(width: 372)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -128,7 +128,7 @@ public struct PanelView: View {
                         Image(nsImage: thumb)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: 68, height: 46)
+                            .frame(width: 60, height: 42)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -141,7 +141,7 @@ public struct PanelView: View {
                         Text(desc.sourceFormat.displayLabel)
                             .font(.system(size: 12.5, weight: .medium))
                         Text(desc.suggestedFilename)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)

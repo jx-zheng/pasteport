@@ -582,7 +582,7 @@ public final class PasteportModel: ObservableObject {
             model.phase = .failed(error: PasteportError(
                 stage: .sshConnection,
                 summary: "Host key not verified",
-                detail: "Run `ssh example-host` once in Terminal to inspect and verify the host fingerprint, then try again."
+                detail: "Run ssh example-host once in Terminal to inspect and verify the host fingerprint, then try again."
             ))
             model.statusGlyphState = .error
         }

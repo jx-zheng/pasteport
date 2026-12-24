@@ -37,7 +37,7 @@ public struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
         }
-        .frame(width: 600, height: 460)
+        .frame(width: 600, height: 580)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $showingAddSheet) {
             DestinationEditorSheet(

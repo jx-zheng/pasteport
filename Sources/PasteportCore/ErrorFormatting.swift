@@ -88,7 +88,7 @@ public enum ErrorFormatting {
             return PasteportError(
                 stage: stage,
                 summary: "Host key not verified",
-                detail: "Run `ssh \(destination.host)` once in Terminal to inspect and verify the host fingerprint, then try again."
+                detail: "Run ssh \(destination.host) once in Terminal to inspect and verify the host fingerprint, then try again."
             )
         }
 

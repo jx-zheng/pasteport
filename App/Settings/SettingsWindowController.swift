@@ -23,7 +23,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         let view = SettingsView(model: model)
         let host = NSHostingController(rootView: view)
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 460),
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 580),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -32,7 +32,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         win.contentViewController = host
         win.isReleasedWhenClosed = false
         win.delegate = self
-        win.setContentSize(NSSize(width: 600, height: 460))
+        win.setContentSize(NSSize(width: 600, height: 580))
         window = win
         return win
     }
