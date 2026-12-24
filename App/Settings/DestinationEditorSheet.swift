@@ -14,15 +14,17 @@ public struct DestinationEditorSheet: View {
     @State private var isEnabled: Bool
     @State private var makeDefault: Bool
     @State private var validationError: String?
-    @State private var sshSuggestions: [SSHConfigHostSuggestion] = []
+    private let sshSuggestions: [SSHConfigHostSuggestion]
 
     public init(
         existing: Destination?,
         isFirstDestination: Bool,
+        sshSuggestions: [SSHConfigHostSuggestion] = [],
         onSave: @escaping (Destination, Bool) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.existing = existing
+        self.sshSuggestions = sshSuggestions
         self.onSave = onSave
         self.onCancel = onCancel
         _name = State(initialValue: existing?.name ?? "")
@@ -88,9 +90,6 @@ public struct DestinationEditorSheet: View {
         }
         .padding(18)
         .frame(width: 460)
-        .onAppear {
-            sshSuggestions = SSHConfigParser.loadDefaultSuggestions()
-        }
     }
 
     private func save() {

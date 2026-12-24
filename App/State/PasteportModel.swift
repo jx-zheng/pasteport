@@ -46,6 +46,8 @@ public final class PasteportModel: ObservableObject {
     private var elapsedSeconds: Int = 0
     private var activeBatch: MaterializedUploadBatch?
     private var glyphResetWork: DispatchWorkItem?
+    private var lastInspectedChangeCount: Int?
+    private var progressThrottle = ProgressThrottle()
     private var isInteractive: Bool
 
     public init(
@@ -64,13 +66,7 @@ public final class PasteportModel: ObservableObject {
         self.isInteractive = interactive
         let loaded = settingsStore.load()
         self.settings = loaded
-        self.preview = ClipboardPreviewSnapshot(
-            payload: .empty,
-            thumbnail: nil,
-            message: "Open the panel to inspect your clipboard.",
-            totalBytes: 0,
-            changeCount: 0
-        )
+        self.preview = Self.idlePreviewPlaceholder()
 
         if interactive {
             hotkeyManager.onTrigger = { [weak self] in
@@ -93,9 +89,39 @@ public final class PasteportModel: ObservableObject {
     public func refreshClipboardPreview() {
         guard isInteractive else { return }
         if case .uploading = phase { return }
+        let currentCount = clipboardService.currentChangeCount
+        if lastInspectedChangeCount == currentCount {
+            return
+        }
         preview = clipboardService.inspectPreview()
+        lastInspectedChangeCount = preview.changeCount
+    }
+
+    public func refreshSettingsSystemState() {
+        guard isInteractive else { return }
         accessibilityTrusted = AccessibilityTyper.isTrusted()
         launchAtLoginState = LaunchAtLoginManager.currentState()
+    }
+
+    public func releasePreviewMemoryIfIdle() {
+        guard isInteractive else { return }
+        switch phase {
+        case .uploading, .confirmingLargeFile:
+            return
+        case .idle, .succeeded, .failed:
+            preview = Self.idlePreviewPlaceholder()
+            lastInspectedChangeCount = nil
+        }
+    }
+
+    private static func idlePreviewPlaceholder() -> ClipboardPreviewSnapshot {
+        ClipboardPreviewSnapshot(
+            payload: .empty,
+            thumbnail: nil,
+            message: "Open the panel to inspect your clipboard.",
+            totalBytes: 0,
+            changeCount: 0
+        )
     }
 
     public func selectDestination(_ id: UUID) {
@@ -260,9 +286,9 @@ public final class PasteportModel: ObservableObject {
         }
 
         cleanupActiveBatch()
-        let batch: MaterializedUploadBatch
+        let captured: CapturedClipboardInput
         do {
-            batch = try clipboardService.materializeForUpload()
+            captured = try clipboardService.captureUploadInput()
         } catch let error as PasteportError {
             phase = .failed(error: error)
             setTransientGlyph(.error)
@@ -281,25 +307,81 @@ public final class PasteportModel: ObservableObject {
             return
         }
 
-        if !confirmedLargeFile && settings.exceedsLargeFileThreshold(totalBytes: batch.totalBytes) {
-            activeBatch = batch
-            let label = batch.items.count == 1
-                ? batch.items[0].desiredFilename
-                : "\(batch.items.count) files"
-            phase = .confirmingLargeFile(totalBytes: batch.totalBytes, label: label)
-            if fromHotkey {
-                onOpenPopover?()
-            }
-            return
-        }
+        progressThrottle.reset()
+        phase = .uploading(
+            stage: .clipboard,
+            fileIndex: 1,
+            totalFiles: 1,
+            filename: "Preparing upload…",
+            fraction: nil,
+            elapsedSeconds: 0
+        )
+        glyphResetWork?.cancel()
+        statusGlyphState = .uploading
 
-        activeBatch = batch
-        runUpload(batch: batch, destination: destination)
+        uploadTask?.cancel()
+        uploadTask = Task { [weak self] in
+            let stagedResult: Result<MaterializedUploadBatch, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try ClipboardService().stageCapturedInput(captured) }
+            }.value
+
+            guard let self else {
+                if case .success(let batch) = stagedResult {
+                    batch.cleanup()
+                }
+                return
+            }
+
+            if Task.isCancelled {
+                if case .success(let batch) = stagedResult {
+                    batch.cleanup()
+                }
+                self.uploadTask = nil
+                self.phase = .idle
+                self.statusGlyphState = .idle
+                return
+            }
+
+            let batch: MaterializedUploadBatch
+            switch stagedResult {
+            case .success(let b):
+                batch = b
+            case .failure(let error):
+                self.uploadTask = nil
+                let ppError = (error as? PasteportError) ?? PasteportError(
+                    stage: .clipboard,
+                    summary: "Could not stage upload",
+                    detail: error.localizedDescription
+                )
+                self.phase = .failed(error: ppError)
+                self.setTransientGlyph(.error)
+                self.hud.show(title: ppError.summary, subtitle: ppError.detail, kind: .error)
+                return
+            }
+
+            if !confirmedLargeFile && self.settings.exceedsLargeFileThreshold(totalBytes: batch.totalBytes) {
+                self.uploadTask = nil
+                self.statusGlyphState = .idle
+                self.activeBatch = batch
+                let label = batch.items.count == 1
+                    ? batch.items[0].desiredFilename
+                    : "\(batch.items.count) files"
+                self.phase = .confirmingLargeFile(totalBytes: batch.totalBytes, label: label)
+                if fromHotkey {
+                    self.onOpenPopover?()
+                }
+                return
+            }
+
+            self.activeBatch = batch
+            self.runUpload(batch: batch, destination: destination)
+        }
     }
 
     private func runUpload(batch: MaterializedUploadBatch, destination: Destination) {
         let initialFilename = batch.items.first?.desiredFilename ?? "upload"
         elapsedSeconds = 0
+        progressThrottle.reset()
         phase = .uploading(
             stage: .remoteDirectory,
             fileIndex: 1,
@@ -334,6 +416,7 @@ public final class PasteportModel: ObservableObject {
                 ) { [weak self] update in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
+                        guard self.progressThrottle.shouldEmit(update) else { return }
                         if case .uploading = self.phase {
                             self.phase = .uploading(
                                 stage: update.stage,
@@ -420,8 +503,8 @@ public final class PasteportModel: ObservableObject {
 
     private func startElapsedTimer() {
         stopElapsedTimer()
-        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 self.elapsedSeconds += 1
                 if case .uploading(let stage, let idx, let total, let name, let fraction, _) = self.phase {
@@ -436,6 +519,8 @@ public final class PasteportModel: ObservableObject {
                 }
             }
         }
+        timer.tolerance = 0.25
+        elapsedTimer = timer
     }
 
     private func stopElapsedTimer() {
@@ -626,5 +711,28 @@ public final class PasteportModel: ObservableObject {
             }
             return true
         }
+    }
+}
+
+private struct ProgressThrottle {
+    private var lastStage: UploadStage?
+    private var lastFileIndex: Int?
+    private var lastPercentBucket: Int?
+
+    mutating func reset() {
+        lastStage = nil
+        lastFileIndex = nil
+        lastPercentBucket = nil
+    }
+
+    mutating func shouldEmit(_ update: UploadProgressUpdate) -> Bool {
+        let bucket = update.fraction.map { min(100, max(0, Int(($0 * 100.0).rounded(.down)))) }
+        if lastStage == update.stage && lastFileIndex == update.fileIndex && lastPercentBucket == bucket {
+            return false
+        }
+        lastStage = update.stage
+        lastFileIndex = update.fileIndex
+        lastPercentBucket = bucket
+        return true
     }
 }

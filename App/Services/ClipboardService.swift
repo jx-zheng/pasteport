@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import PasteportCore
 import UniformTypeIdentifiers
 
@@ -22,6 +23,19 @@ public struct ClipboardPreviewSnapshot {
         self.message = message
         self.totalBytes = totalBytes
         self.changeCount = changeCount
+    }
+}
+
+public enum CapturedClipboardInput: Sendable {
+    case files(items: [UploadInputItem], changeCount: Int, totalBytes: Int64)
+    case png(data: Data, filename: String, changeCount: Int)
+    case tiff(data: Data, filename: String, changeCount: Int)
+
+    public var changeCount: Int {
+        switch self {
+        case .files(_, let count, _), .png(_, _, let count), .tiff(_, _, let count):
+            return count
+        }
     }
 }
 
@@ -63,6 +77,8 @@ public enum ClipboardWriteOutcome: Equatable, Sendable {
 }
 
 public final class ClipboardService {
+    private static let thumbnailMaxPixelSize = 128
+
     private let pasteboard: NSPasteboard
     private let fileManager: FileManager
 
@@ -71,133 +87,146 @@ public final class ClipboardService {
         self.fileManager = fileManager
     }
 
-    /// Reads the current pasteboard only when explicitly called (never polls continuously).
-    public func inspectPreview() -> ClipboardPreviewSnapshot {
-        let changeCount = pasteboard.changeCount
-        let fileURLs = extractFileURLs()
-        if !fileURLs.isEmpty {
-            var fileItems: [LocalFileItem] = []
-            var rejectedFolder: String?
-            var missingFile: String?
-            var total: Int64 = 0
-            for url in fileURLs {
-                var isDir: ObjCBool = false
-                guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir) else {
-                    missingFile = url.lastPathComponent
-                    continue
-                }
-                if isDir.boolValue {
-                    rejectedFolder = url.lastPathComponent
-                    continue
-                }
-                let size = fileSize(of: url)
-                total += size
-                fileItems.append(LocalFileItem(url: url, sizeBytes: size))
-            }
-            if !fileItems.isEmpty {
-                let thumb = makeThumbnail(forFile: fileItems[0].url)
-                let note: String?
-                if let rejectedFolder {
-                    note = "Skipped folder '\(rejectedFolder)' (files only in v1)."
-                } else {
-                    note = nil
-                }
-                return ClipboardPreviewSnapshot(
-                    payload: .files(fileItems),
-                    thumbnail: thumb,
-                    message: note,
-                    totalBytes: total,
-                    changeCount: changeCount
-                )
-            }
-            if let rejectedFolder {
-                return ClipboardPreviewSnapshot(
-                    payload: .unsupported,
-                    thumbnail: nil,
-                    message: "Folders like '\(rejectedFolder)' aren't supported in v1. Copy one or more files or an image instead.",
-                    totalBytes: 0,
-                    changeCount: changeCount
-                )
-            }
-            if let missingFile {
-                return ClipboardPreviewSnapshot(
-                    payload: .unsupported,
-                    thumbnail: nil,
-                    message: "'\(missingFile)' no longer exists on disk.",
-                    totalBytes: 0,
-                    changeCount: changeCount
-                )
-            }
-        }
-
-        if let pngData = pasteboard.data(forType: .png), !pngData.isEmpty {
-            let (img, w, h) = imageMetadata(from: pngData)
-            let desc = ClipboardImageDescriptor(
-                suggestedFilename: FilenameGenerator.generateImageFilename(),
-                width: w,
-                height: h,
-                sizeBytes: Int64(pngData.count),
-                sourceFormat: .png
-            )
-            return ClipboardPreviewSnapshot(
-                payload: .image(desc),
-                thumbnail: img.map { downscaledThumbnail(from: $0) },
-                totalBytes: desc.sizeBytes,
-                changeCount: changeCount
-            )
-        }
-
-        if let tiffData = pasteboard.data(forType: .tiff), !tiffData.isEmpty {
-            let (img, w, h) = imageMetadata(from: tiffData)
-            let estimatedBytes = estimatePNGSize(from: tiffData) ?? Int64(tiffData.count)
-            let desc = ClipboardImageDescriptor(
-                suggestedFilename: FilenameGenerator.generateImageFilename(),
-                width: w,
-                height: h,
-                sizeBytes: estimatedBytes,
-                sourceFormat: .tiffConvertedToPNG
-            )
-            return ClipboardPreviewSnapshot(
-                payload: .image(desc),
-                thumbnail: img.map { downscaledThumbnail(from: $0) },
-                totalBytes: desc.sizeBytes,
-                changeCount: changeCount
-            )
-        }
-
-        let hasPlainText = (pasteboard.string(forType: .string)?.isEmpty == false)
-        let hasAnyItem = !(pasteboard.types ?? []).isEmpty
-        let classified = ClipboardClassification.classify(
-            files: [],
-            hasPNG: false,
-            hasTIFF: false,
-            hasOtherImage: false,
-            hasPlainText: hasPlainText,
-            hasAnyItem: hasAnyItem
-        )
-        let message: String
-        switch classified {
-        case .plainTextOnly:
-            message = "Plain text isn't uploaded in v1. Copy an image or file from Finder first."
-        case .empty:
-            message = "Your clipboard is empty. Copy an image or file from Finder first."
-        default:
-            message = "Clipboard contents aren't a supported image or file."
-        }
-        return ClipboardPreviewSnapshot(
-            payload: classified,
-            thumbnail: nil,
-            message: message,
-            totalBytes: 0,
-            changeCount: changeCount
-        )
+    public var currentChangeCount: Int {
+        pasteboard.changeCount
     }
 
-    public func materializeForUpload() throws -> MaterializedUploadBatch {
+    /// Reads the current pasteboard only when explicitly called (never polls continuously).
+    /// Uses ImageIO header metadata and thumbnailing to avoid decoding full-resolution bitmaps
+    /// or retaining backing stores inside NSImage drawingHandler closures.
+    public func inspectPreview() -> ClipboardPreviewSnapshot {
+        autoreleasepool {
+            let changeCount = pasteboard.changeCount
+            let fileURLs = extractFileURLs()
+            if !fileURLs.isEmpty {
+                var fileItems: [LocalFileItem] = []
+                fileItems.reserveCapacity(fileURLs.count)
+                var rejectedFolder: String?
+                var missingFile: String?
+                var total: Int64 = 0
+                for url in fileURLs {
+                    var isDir: ObjCBool = false
+                    guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                        missingFile = url.lastPathComponent
+                        continue
+                    }
+                    if isDir.boolValue {
+                        rejectedFolder = url.lastPathComponent
+                        continue
+                    }
+                    let size = fileSize(of: url)
+                    total += size
+                    fileItems.append(LocalFileItem(url: url, sizeBytes: size))
+                }
+                if !fileItems.isEmpty {
+                    let thumb = makeThumbnail(forFile: fileItems[0].url)
+                    let note: String?
+                    if let rejectedFolder {
+                        note = "Skipped folder '\(rejectedFolder)' (files only in v1)."
+                    } else {
+                        note = nil
+                    }
+                    return ClipboardPreviewSnapshot(
+                        payload: .files(fileItems),
+                        thumbnail: thumb,
+                        message: note,
+                        totalBytes: total,
+                        changeCount: changeCount
+                    )
+                }
+                if let rejectedFolder {
+                    return ClipboardPreviewSnapshot(
+                        payload: .unsupported,
+                        thumbnail: nil,
+                        message: "Folders like '\(rejectedFolder)' aren't supported in v1. Copy one or more files or an image instead.",
+                        totalBytes: 0,
+                        changeCount: changeCount
+                    )
+                }
+                if let missingFile {
+                    return ClipboardPreviewSnapshot(
+                        payload: .unsupported,
+                        thumbnail: nil,
+                        message: "'\(missingFile)' no longer exists on disk.",
+                        totalBytes: 0,
+                        changeCount: changeCount
+                    )
+                }
+            }
+
+            if let pngData = pasteboard.data(forType: .png), !pngData.isEmpty {
+                let (thumb, w, h) = imagePreview(from: pngData)
+                let desc = ClipboardImageDescriptor(
+                    suggestedFilename: FilenameGenerator.generateImageFilename(),
+                    width: w,
+                    height: h,
+                    sizeBytes: Int64(pngData.count),
+                    sourceFormat: .png
+                )
+                return ClipboardPreviewSnapshot(
+                    payload: .image(desc),
+                    thumbnail: thumb,
+                    totalBytes: desc.sizeBytes,
+                    changeCount: changeCount
+                )
+            }
+
+            if let tiffData = pasteboard.data(forType: .tiff), !tiffData.isEmpty {
+                // Report raw TIFF byte count during preview instead of blocking the main thread
+                // with a full TIFF-to-PNG re-encode just to estimate the label.
+                let (thumb, w, h) = imagePreview(from: tiffData)
+                let desc = ClipboardImageDescriptor(
+                    suggestedFilename: FilenameGenerator.generateImageFilename(),
+                    width: w,
+                    height: h,
+                    sizeBytes: Int64(tiffData.count),
+                    sourceFormat: .tiffConvertedToPNG
+                )
+                return ClipboardPreviewSnapshot(
+                    payload: .image(desc),
+                    thumbnail: thumb,
+                    totalBytes: desc.sizeBytes,
+                    changeCount: changeCount
+                )
+            }
+
+            let hasPlainText = (pasteboard.string(forType: .string)?.isEmpty == false)
+            let hasAnyItem = !(pasteboard.types ?? []).isEmpty
+            let classified = ClipboardClassification.classify(
+                files: [],
+                hasPNG: false,
+                hasTIFF: false,
+                hasOtherImage: false,
+                hasPlainText: hasPlainText,
+                hasAnyItem: hasAnyItem
+            )
+            let message: String
+            switch classified {
+            case .plainTextOnly:
+                message = "Plain text isn't uploaded in v1. Copy an image or file from Finder first."
+            case .empty:
+                message = "Your clipboard is empty. Copy an image or file from Finder first."
+            default:
+                message = "Clipboard contents aren't a supported image or file."
+            }
+            return ClipboardPreviewSnapshot(
+                payload: classified,
+                thumbnail: nil,
+                message: message,
+                totalBytes: 0,
+                changeCount: changeCount
+            )
+        }
+    }
+
+    /// Reads and validates pasteboard contents quickly on the caller's thread (typically MainActor)
+    /// without running expensive image transcoding or temp-file writes.
+    public func captureUploadInput() throws -> CapturedClipboardInput {
         let changeCount = pasteboard.changeCount
         let fileURLs = extractFileURLs()
         if !fileURLs.isEmpty {
             var uploadItems: [UploadInputItem] = []
+            uploadItems.reserveCapacity(fileURLs.count)
             var total: Int64 = 0
             for url in fileURLs {
                 var isDir: ObjCBool = false
@@ -220,29 +249,16 @@ public final class ClipboardService {
                 uploadItems.append(UploadInputItem(localURL: url, desiredFilename: sanitized, sizeBytes: size))
                 total += size
             }
-            return MaterializedUploadBatch(
-                items: uploadItems,
-                sourceChangeCount: changeCount,
-                totalBytes: total,
-                tempDirectory: nil
-            )
+            return .files(items: uploadItems, changeCount: changeCount, totalBytes: total)
         }
 
         let filename = FilenameGenerator.generateImageFilename()
         if let pngData = pasteboard.data(forType: .png), !pngData.isEmpty {
-            return try writeTempImage(pngData: pngData, filename: filename, changeCount: changeCount)
+            return .png(data: pngData, filename: filename, changeCount: changeCount)
         }
 
         if let tiffData = pasteboard.data(forType: .tiff), !tiffData.isEmpty {
-            guard let rep = NSBitmapImageRep(data: tiffData),
-                  let pngData = rep.representation(using: .png, properties: [:]) else {
-                throw PasteportError(
-                    stage: .clipboard,
-                    summary: "Could not convert clipboard image",
-                    detail: "Failed to convert TIFF clipboard data to PNG."
-                )
-            }
-            return try writeTempImage(pngData: pngData, filename: filename, changeCount: changeCount)
+            return .tiff(data: tiffData, filename: filename, changeCount: changeCount)
         }
 
         let hasPlainText = (pasteboard.string(forType: .string)?.isEmpty == false)
@@ -268,6 +284,32 @@ public final class ClipboardService {
         )
     }
 
+    /// Stages captured clipboard bytes to disk safely (suitable for background threads).
+    /// TIFF payloads are streamed directly to a PNG file via ImageIO without holding a second
+    /// full-size encoded Data buffer or NSBitmapImageRep in memory.
+    public func stageCapturedInput(_ input: CapturedClipboardInput) throws -> MaterializedUploadBatch {
+        try autoreleasepool {
+            switch input {
+            case .files(let items, let changeCount, let totalBytes):
+                return MaterializedUploadBatch(
+                    items: items,
+                    sourceChangeCount: changeCount,
+                    totalBytes: totalBytes,
+                    tempDirectory: nil
+                )
+            case .png(let pngData, let filename, let changeCount):
+                return try writeTempImage(pngData: pngData, filename: filename, changeCount: changeCount)
+            case .tiff(let tiffData, let filename, let changeCount):
+                return try streamTIFFAsTempPNG(tiffData: tiffData, filename: filename, changeCount: changeCount)
+            }
+        }
+    }
+
+    public func materializeForUpload() throws -> MaterializedUploadBatch {
+        let input = try captureUploadInput()
+        return try stageCapturedInput(input)
+    }
+
     /// Writes the remote path back to the clipboard unless the user copied something else mid-upload.
     public func writeRemotePath(_ text: String, expectedChangeCount: Int?) -> ClipboardWriteOutcome {
         if let expectedChangeCount, pasteboard.changeCount != expectedChangeCount {
@@ -278,15 +320,20 @@ public final class ClipboardService {
         return .copied
     }
 
-    private func writeTempImage(pngData: Data, filename: String, changeCount: Int) throws -> MaterializedUploadBatch {
+    private func makePrivateTempDirectory() throws -> URL {
         let tempDir = fileManager.temporaryDirectory
             .appendingPathComponent("Pasteport-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(
+            at: tempDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+        )
+        return tempDir
+    }
+
+    private func writeTempImage(pngData: Data, filename: String, changeCount: Int) throws -> MaterializedUploadBatch {
+        let tempDir = try makePrivateTempDirectory()
         do {
-            try fileManager.createDirectory(
-                at: tempDir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
-            )
             let fileURL = tempDir.appendingPathComponent(filename, isDirectory: false)
             try pngData.write(to: fileURL, options: [.atomic])
             try? fileManager.setAttributes([.posixPermissions: NSNumber(value: Int16(0o600))], ofItemAtPath: fileURL.path)
@@ -307,6 +354,54 @@ public final class ClipboardService {
         }
     }
 
+    private func streamTIFFAsTempPNG(tiffData: Data, filename: String, changeCount: Int) throws -> MaterializedUploadBatch {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(tiffData as CFData, sourceOptions),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions) else {
+            throw PasteportError(
+                stage: .clipboard,
+                summary: "Could not convert clipboard image",
+                detail: "Failed to decode TIFF clipboard data."
+            )
+        }
+
+        let tempDir = try makePrivateTempDirectory()
+        let fileURL = tempDir.appendingPathComponent(filename, isDirectory: false)
+        guard let destination = CGImageDestinationCreateWithURL(
+            fileURL as CFURL,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            try? fileManager.removeItem(at: tempDir)
+            throw PasteportError(
+                stage: .clipboard,
+                summary: "Could not stage image",
+                detail: "Failed to create PNG encoder destination."
+            )
+        }
+
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            try? fileManager.removeItem(at: tempDir)
+            throw PasteportError(
+                stage: .clipboard,
+                summary: "Could not convert clipboard image",
+                detail: "Failed to write converted PNG image."
+            )
+        }
+
+        try? fileManager.setAttributes([.posixPermissions: NSNumber(value: Int16(0o600))], ofItemAtPath: fileURL.path)
+        let bytes = fileSize(of: fileURL)
+        let item = UploadInputItem(localURL: fileURL, desiredFilename: filename, sizeBytes: bytes)
+        return MaterializedUploadBatch(
+            items: [item],
+            sourceChangeCount: changeCount,
+            totalBytes: bytes,
+            tempDirectory: tempDir
+        )
+    }
+
     private func extractFileURLs() -> [URL] {
         guard let objects = pasteboard.readObjects(
             forClasses: [NSURL.self],
@@ -322,46 +417,48 @@ public final class ClipboardService {
         return Int64(values?.fileSize ?? 0)
     }
 
-    private func imageMetadata(from data: Data) -> (NSImage?, Int, Int) {
-        if let rep = NSBitmapImageRep(data: data) {
-            let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
-            image.addRepresentation(rep)
-            return (image, rep.pixelsWide, rep.pixelsHigh)
+    private func imagePreview(from data: Data) -> (NSImage?, Int, Int) {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
+            return (nil, 0, 0)
         }
-        let image = NSImage(data: data)
-        return (image, Int(image?.size.width ?? 0), Int(image?.size.height ?? 0))
+        let (width, height) = readPixelDimensions(from: source)
+        let thumb = makeCGThumbnail(from: source)
+        return (thumb, width, height)
     }
 
-    private func estimatePNGSize(from tiffData: Data) -> Int64? {
-        // Avoid expensive re-encoding for huge images during quick panel preview.
-        guard tiffData.count <= 4_000_000,
-              let rep = NSBitmapImageRep(data: tiffData),
-              let png = rep.representation(using: .png, properties: [:]) else {
-            return nil
+    private func readPixelDimensions(from source: CGImageSource) -> (Int, Int) {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) as? [CFString: Any] else {
+            return (0, 0)
         }
-        return Int64(png.count)
+        let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        return (w, h)
     }
 
     private func makeThumbnail(forFile url: URL) -> NSImage? {
         if let type = UTType(filenameExtension: url.pathExtension),
            type.conforms(to: .image),
-           let img = NSImage(contentsOf: url) {
-            return downscaledThumbnail(from: img)
+           let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+           let thumb = makeCGThumbnail(from: source) {
+            return thumb
         }
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         icon.size = NSSize(width: 48, height: 48)
         return icon
     }
 
-    private func downscaledThumbnail(from image: NSImage, maxDimension: CGFloat = 128) -> NSImage {
-        let src = image.size
-        guard src.width > 0, src.height > 0 else { return image }
-        let ratio = min(1.0, maxDimension / max(src.width, src.height))
-        let target = NSSize(width: max(1, round(src.width * ratio)), height: max(1, round(src.height * ratio)))
-        return NSImage(size: target, flipped: false) { rect in
-            NSGraphicsContext.current?.imageInterpolation = .high
-            image.draw(in: rect, from: NSRect(origin: .zero, size: src), operation: .copy, fraction: 1.0)
-            return true
+    private func makeCGThumbnail(from source: CGImageSource) -> NSImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Self.thumbnailMaxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
         }
+        // Explicitly wrap the small CGImage directly so no full-resolution NSImage is retained.
+        return NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width, height: cgThumb.height))
     }
 }

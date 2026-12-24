@@ -28,9 +28,9 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: PanelView(model: model))
 
         cancellable = model.$statusGlyphState
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] state in
                 self?.statusItem.button?.image = StatusGlyphRenderer.image(for: state)
@@ -40,14 +40,18 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
     public func openPopover() {
         guard let button = statusItem.button else { return }
         if !popover.isShown {
-            model.refreshClipboardPreview()
-            NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            showPopover(from: button)
         }
     }
 
     public func closePopover() {
         popover.performClose(nil)
+    }
+
+    public func popoverDidClose(_ notification: Notification) {
+        // Release the SwiftUI hosting hierarchy and preview thumbnail while idle.
+        popover.contentViewController = nil
+        model.releasePreviewMemoryIfIdle()
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
@@ -68,11 +72,18 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else {
-            // Read clipboard only when user explicitly opens the panel.
-            model.refreshClipboardPreview()
-            NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            showPopover(from: button)
         }
+    }
+
+    private func showPopover(from button: NSStatusBarButton) {
+        // Read clipboard only when user explicitly opens the panel, and build view tree lazily.
+        model.refreshClipboardPreview()
+        if popover.contentViewController == nil {
+            popover.contentViewController = NSHostingController(rootView: PanelView(model: model))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
     private func buildContextMenu() -> NSMenu {

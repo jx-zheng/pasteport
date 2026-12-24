@@ -11,11 +11,13 @@ public final class StatusHUDController {
 
     private var panel: NSPanel?
     private var dismissWorkItem: DispatchWorkItem?
+    private var showGeneration: UInt64 = 0
 
     public init() {}
 
     public func show(title: String, subtitle: String, kind: Kind) {
         dismissWorkItem?.cancel()
+        showGeneration &+= 1
 
         let view = StatusHUDView(title: title, subtitle: subtitle, kind: kind)
         let host = NSHostingView(rootView: view)
@@ -55,11 +57,17 @@ public final class StatusHUDController {
         dismissWorkItem?.cancel()
         dismissWorkItem = nil
         guard let panel else { return }
+        let generation = showGeneration
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.18
             panel.animator().alphaValue = 0
-        }, completionHandler: {
-            panel.orderOut(nil)
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.showGeneration == generation else { return }
+                panel.orderOut(nil)
+                panel.contentView = nil
+                self.panel = nil
+            }
         })
     }
 

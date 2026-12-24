@@ -37,4 +37,25 @@ final class SSHConfigParserTests: XCTestCase {
         XCTAssertTrue(SSHConfigParser.parse(content: config).isEmpty)
         XCTAssertTrue(SSHConfigParser.parse(content: "").isEmpty)
     }
+
+    func testLoadDefaultSuggestionsRespectsMaxBytesCap() throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pasteport-ssh-config-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let content = """
+        Host first-host
+            HostName 192.0.2.1
+        # \(String(repeating: "x", count: 512))
+        Host late-host
+            HostName 192.0.2.2
+        """
+        try Data(content.utf8).write(to: tempURL)
+
+        let capped = SSHConfigParser.loadDefaultSuggestions(configURL: tempURL, maxBytes: 64)
+        XCTAssertEqual(capped.map(\.alias), ["first-host"])
+
+        let full = SSHConfigParser.loadDefaultSuggestions(configURL: tempURL, maxBytes: 4096)
+        XCTAssertEqual(full.map(\.alias), ["first-host", "late-host"])
+    }
 }

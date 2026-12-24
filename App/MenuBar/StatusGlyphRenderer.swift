@@ -1,6 +1,6 @@
 import AppKit
 
-public enum StatusGlyphState: Equatable, Sendable {
+public enum StatusGlyphState: Equatable, Hashable, Sendable {
     case idle
     case uploading
     case success
@@ -8,7 +8,17 @@ public enum StatusGlyphState: Equatable, Sendable {
 }
 
 public enum StatusGlyphRenderer {
+    private static let lock = NSLock()
+    private static var cache: [StatusGlyphState: NSImage] = [:]
+
     public static func image(for state: StatusGlyphState) -> NSImage {
+        lock.lock()
+        if let cached = cache[state] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
         let size = NSSize(width: 20, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
             NSColor.black.setStroke()
@@ -77,6 +87,9 @@ public enum StatusGlyphRenderer {
             return true
         }
         image.isTemplate = true
+        lock.lock()
+        cache[state] = image
+        lock.unlock()
         return image
     }
 }

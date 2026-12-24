@@ -203,7 +203,9 @@ public struct UploadPipeline: Sendable {
         }
 
         var finalPaths: [String] = []
+        finalPaths.reserveCapacity(total)
         var fileSummaries: [String] = []
+        fileSummaries.reserveCapacity(total)
         var totalBytes: Int64 = 0
 
         for (index, item) in items.enumerated() {
@@ -317,7 +319,13 @@ public struct UploadPipeline: Sendable {
             }
 
             finalPaths.append(finalPath)
-            fileSummaries.append((finalPath as NSString).lastPathComponent)
+            let summaryName: String
+            if let slash = finalPath.lastIndex(of: "/") {
+                summaryName = String(finalPath[finalPath.index(after: slash)...])
+            } else {
+                summaryName = finalPath
+            }
+            fileSummaries.append(summaryName)
             totalBytes += item.sizeBytes
         }
 

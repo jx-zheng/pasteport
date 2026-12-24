@@ -31,14 +31,13 @@ public enum ShellEscapingMode: String, Codable, CaseIterable, Identifiable, Send
 }
 
 public enum ShellEscaping {
-    private static let safeUnquotedScalars = CharacterSet(
-        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:@%+=,-"
-    )
-
     /// Wraps a value in POSIX single quotes, escaping embedded single quotes as `'\''`.
     public static func posixSingleQuote(_ value: String) -> String {
         if value.isEmpty {
             return "''"
+        }
+        guard value.contains("'") else {
+            return "'\(value)'"
         }
         let escaped = value.replacingOccurrences(of: "'", with: "'\\''")
         return "'\(escaped)'"
@@ -46,7 +45,19 @@ public enum ShellEscaping {
 
     public static func isShellSafeUnquoted(_ value: String) -> Bool {
         guard !value.isEmpty else { return false }
-        return value.unicodeScalars.allSatisfy { safeUnquotedScalars.contains($0) }
+        for byte in value.utf8 {
+            let isAlphaNum = (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+            if isAlphaNum { continue }
+            switch byte {
+            case 0x5F, 0x2E, 0x2F, 0x3A, 0x40, 0x25, 0x2B, 0x3D, 0x2C, 0x2D: // _ . / : @ % + = , -
+                continue
+            default:
+                return false
+            }
+        }
+        return true
     }
 
     public static func formatPath(_ path: String, mode: ShellEscapingMode) -> String {

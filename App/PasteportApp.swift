@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import PasteportCore
 
@@ -135,12 +136,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let icon = StatusGlyphRenderer.image(for: .idle)
-        guard icon.isTemplate, icon.size.width > 0 else {
-            fputs("smoke-test failed: status glyph invalid\n", stderr)
+        let cachedIcon = StatusGlyphRenderer.image(for: .idle)
+        guard icon.isTemplate, icon.size.width > 0, icon === cachedIcon else {
+            fputs("smoke-test failed: status glyph invalid or not cached\n", stderr)
             return 1
+        }
+
+        if let footprintMB = Self.currentPhysicalFootprintMB() {
+            print(String(format: "smoke-test phys_footprint=%.2f MB", footprintMB))
         }
 
         print("smoke-test PASS")
         return 0
+    }
+
+    private static func currentPhysicalFootprintMB() -> Double? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return Double(info.phys_footprint) / (1024.0 * 1024.0)
     }
 }

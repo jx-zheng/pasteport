@@ -40,9 +40,16 @@ targets:
         ENABLE_APP_SANDBOX: NO
         CODE_SIGN_STYLE: Automatic
         COMBINE_HIDPI_IMAGES: YES
-        ENABLE_TESTABILITY: YES
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
-        OTHER_LDFLAGS: ["-framework", "Carbon", "-framework", "ServiceManagement", "-framework", "ApplicationServices"]
+        OTHER_LDFLAGS: ["-framework", "Carbon", "-framework", "ServiceManagement", "-framework", "ApplicationServices", "-framework", "ImageIO"]
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+        Release:
+          ENABLE_TESTABILITY: NO
+          SWIFT_COMPILATION_MODE: wholemodule
+          SWIFT_OPTIMIZATION_LEVEL: -O
+          DEAD_CODE_STRIPPING: YES
   PasteportCoreTests:
     type: bundle.unit-test
     platform: macOS
@@ -81,7 +88,7 @@ targets:
         BUNDLE_LOADER: ""
         ENABLE_TESTABILITY: YES
         CODE_SIGNING_ALLOWED: NO
-        OTHER_LDFLAGS: ["-framework", "Carbon", "-framework", "AppKit"]
+        OTHER_LDFLAGS: ["-framework", "Carbon", "-framework", "AppKit", "-framework", "ImageIO"]
 schemes:
   Pasteport:
     build:

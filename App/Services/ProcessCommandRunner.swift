@@ -7,7 +7,7 @@ private final class BoundedOutputBuffer: @unchecked Sendable {
     private var data = Data()
     private let maxBytes: Int
 
-    init(maxBytes: Int = 65_536) {
+    init(maxBytes: Int = 32_768) {
         self.maxBytes = maxBytes
     }
 
@@ -15,6 +15,9 @@ private final class BoundedOutputBuffer: @unchecked Sendable {
         guard !chunk.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
+        if data.isEmpty {
+            data.reserveCapacity(min(maxBytes, max(1_024, chunk.count)))
+        }
         if data.count < maxBytes {
             let remaining = maxBytes - data.count
             data.append(chunk.prefix(remaining))
@@ -33,6 +36,19 @@ private final class RunControlState: @unchecked Sendable {
     private var didTimeout = false
     private var didCancel = false
     private var didResume = false
+    private var didLaunch = false
+
+    func markLaunched() {
+        lock.lock()
+        didLaunch = true
+        lock.unlock()
+    }
+
+    func hasLaunched() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return didLaunch
+    }
 
     func markTimeout() -> Bool {
         lock.lock()
@@ -79,7 +95,7 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: spec.executable)
         process.arguments = spec.arguments
-        process.environment = ProcessInfo.processInfo.environment
+        // Inherit the parent environment directly without copying the dictionary.
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
@@ -93,18 +109,21 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
         let stderrBuffer = BoundedOutputBuffer()
         let control = RunControlState()
         let timeoutWorkRef = Box<DispatchWorkItem?>(nil)
+        let killWorkRef = Box<DispatchWorkItem?>(nil)
 
         let terminateProcess: @Sendable () -> Void = {
-            if process.isRunning {
-                process.terminate()
-                let pid = process.processIdentifier
-                if pid > 0 {
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8) {
-                        if process.isRunning {
-                            kill(pid, SIGKILL)
-                        }
+            guard control.hasLaunched(), process.isRunning else { return }
+            process.terminate()
+            let pid = process.processIdentifier
+            if pid > 0 {
+                let killWork = DispatchWorkItem {
+                    if process.isRunning {
+                        kill(pid, SIGKILL)
                     }
                 }
+                killWorkRef.value?.cancel()
+                killWorkRef.value = killWork
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8, execute: killWork)
             }
         }
 
@@ -142,13 +161,23 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
 
                 let finish: @Sendable (Result<CommandResult, Error>) -> Void = { outcome in
                     timeoutWorkRef.value?.cancel()
+                    timeoutWorkRef.value = nil
+                    killWorkRef.value?.cancel()
+                    killWorkRef.value = nil
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
-                    if let remainingOut = try? stdoutPipe.fileHandleForReading.readToEnd(), !remainingOut.isEmpty {
-                        stdoutBuffer.append(remainingOut)
-                    }
-                    if let remainingErr = try? stderrPipe.fileHandleForReading.readToEnd(), !remainingErr.isEmpty {
-                        stderrBuffer.append(remainingErr)
+                    if control.hasLaunched() {
+                        if let remainingOut = try? stdoutPipe.fileHandleForReading.readToEnd(), !remainingOut.isEmpty {
+                            stdoutBuffer.append(remainingOut)
+                        }
+                        if let remainingErr = try? stderrPipe.fileHandleForReading.readToEnd(), !remainingErr.isEmpty {
+                            stderrBuffer.append(remainingErr)
+                        }
+                    } else {
+                        try? stdoutPipe.fileHandleForWriting.close()
+                        try? stderrPipe.fileHandleForWriting.close()
+                        try? stdinPipe?.fileHandleForReading.close()
+                        try? stdinPipe?.fileHandleForWriting.close()
                     }
                     try? stdoutPipe.fileHandleForReading.close()
                     try? stderrPipe.fileHandleForReading.close()
@@ -179,6 +208,11 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
                         return
                     }
                     try process.run()
+                    control.markLaunched()
+                    // Immediately release parent's copies of child pipe ends to guarantee EOF and avoid FD leaks.
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForWriting.close()
+                    try? stdinPipe?.fileHandleForReading.close()
                 } catch {
                     finish(.failure(PasteportError(
                         stage: .sshConnection,

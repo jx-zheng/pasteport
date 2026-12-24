@@ -43,6 +43,7 @@ public struct SettingsView: View {
             DestinationEditorSheet(
                 existing: nil,
                 isFirstDestination: model.settings.destinations.isEmpty,
+                sshSuggestions: sshSuggestions,
                 onSave: { dest, makeDefault in
                     model.upsertDestination(dest, makeDefault: makeDefault)
                     showingAddSheet = false
@@ -54,6 +55,7 @@ public struct SettingsView: View {
             DestinationEditorSheet(
                 existing: existing,
                 isFirstDestination: model.settings.defaultDestinationID == existing.id,
+                sshSuggestions: sshSuggestions,
                 onSave: { dest, makeDefault in
                     model.upsertDestination(dest, makeDefault: makeDefault)
                     editingDestination = nil
@@ -62,9 +64,14 @@ public struct SettingsView: View {
             )
         }
         .onAppear {
-            if !model.isSnapshotMode {
-                sshSuggestions = SSHConfigParser.loadDefaultSuggestions()
-            }
+            model.refreshSettingsSystemState()
+        }
+        .task {
+            guard !model.isSnapshotMode, sshSuggestions.isEmpty else { return }
+            let loaded = await Task.detached(priority: .utility) {
+                SSHConfigParser.loadDefaultSuggestions()
+            }.value
+            sshSuggestions = loaded
         }
     }
 

@@ -10,6 +10,8 @@ public struct SSHConfigHostSuggestion: Equatable, Hashable, Identifiable, Sendab
 }
 
 public enum SSHConfigParser {
+    public static let defaultMaxReadBytes = 512 * 1024 // 512 KB cap prevents huge configs spiking RAM
+
     /// Conservatively parses explicit `Host` aliases from OpenSSH config text.
     /// Never extracts or exposes `HostName`, `User`, `IdentityFile`, `ProxyCommand`,
     /// or any other directive values. Ignores `Match` blocks, wildcards, negations,
@@ -20,18 +22,17 @@ public enum SSHConfigParser {
         var inMatchBlock = false
 
         for rawLine in content.split(whereSeparator: \.isNewline) {
-            let line = stripComment(String(rawLine)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let line = trimSpaces(stripComment(rawLine))
             guard !line.isEmpty else { continue }
 
             guard let (keyword, value) = splitDirective(line) else { continue }
-            let lowerKeyword = keyword.lowercased()
 
-            if lowerKeyword == "match" {
+            if equalsCaseInsensitiveASCII(keyword, "match") {
                 inMatchBlock = true
                 continue
             }
 
-            if lowerKeyword == "host" {
+            if equalsCaseInsensitiveASCII(keyword, "host") {
                 inMatchBlock = false
                 for token in tokenizePatterns(value) {
                     guard isSafeLiteralAlias(token) else { continue }
@@ -51,46 +52,82 @@ public enum SSHConfigParser {
     }
 
     public static func loadDefaultSuggestions(
-        configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/config")
+        configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/config"),
+        maxBytes: Int = SSHConfigParser.defaultMaxReadBytes
     ) -> [SSHConfigHostSuggestion] {
-        guard let data = try? Data(contentsOf: configURL),
-              let content = String(data: data, encoding: .utf8) else {
+        guard maxBytes > 0,
+              let handle = try? FileHandle(forReadingFrom: configURL) else {
             return []
         }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes),
+              !data.isEmpty else {
+            return []
+        }
+        let content = String(decoding: data, as: UTF8.self)
         return parse(content: content)
     }
 
-    private static func stripComment(_ line: String) -> String {
+    private static func stripComment(_ line: Substring) -> Substring {
         var inQuotes = false
-        var output = ""
-        for char in line {
+        var idx = line.startIndex
+        while idx < line.endIndex {
+            let char = line[idx]
             if char == "\"" {
                 inQuotes.toggle()
-                output.append(char)
             } else if char == "#" && !inQuotes {
-                break
-            } else {
-                output.append(char)
+                return line[..<idx]
             }
+            idx = line.index(after: idx)
         }
-        return output
+        return line
     }
 
-    private static func splitDirective(_ line: String) -> (String, String)? {
+    private static func splitDirective(_ line: Substring) -> (Substring, Substring)? {
         guard let sepIndex = line.firstIndex(where: { $0 == " " || $0 == "\t" || $0 == "=" }) else {
             return nil
         }
-        let key = String(line[..<sepIndex]).trimmingCharacters(in: .whitespaces)
-        var rest = String(line[line.index(after: sepIndex)...]).trimmingCharacters(in: .whitespaces)
-        if rest.hasPrefix("=") {
-            rest.removeFirst()
-            rest = rest.trimmingCharacters(in: .whitespaces)
+        let key = trimSpaces(line[..<sepIndex])
+        var rest = trimSpaces(line[line.index(after: sepIndex)...])
+        if rest.first == "=" {
+            rest = trimSpaces(rest.dropFirst())
         }
         guard !key.isEmpty, !rest.isEmpty else { return nil }
         return (key, rest)
     }
 
-    private static func tokenizePatterns(_ value: String) -> [String] {
+    private static func trimSpaces(_ slice: Substring) -> Substring {
+        var start = slice.startIndex
+        var end = slice.endIndex
+        while start < end && isHorizontalWhitespace(slice[start]) {
+            start = slice.index(after: start)
+        }
+        while end > start && isHorizontalWhitespace(slice[slice.index(before: end)]) {
+            end = slice.index(before: end)
+        }
+        return slice[start..<end]
+    }
+
+    private static func isHorizontalWhitespace(_ char: Character) -> Bool {
+        char == " " || char == "\t"
+    }
+
+    private static func equalsCaseInsensitiveASCII(_ slice: Substring, _ lowerLiteral: StaticString) -> Bool {
+        let utf8 = slice.utf8
+        return lowerLiteral.withUTF8Buffer { target in
+            guard utf8.count == target.count else { return false }
+            var i = utf8.startIndex
+            for t in target {
+                var b = utf8[i]
+                if b >= 0x41 && b <= 0x5A { b &+= 32 }
+                if b != t { return false }
+                i = utf8.index(after: i)
+            }
+            return true
+        }
+    }
+
+    private static func tokenizePatterns(_ value: Substring) -> [String] {
         var tokens: [String] = []
         var current = ""
         var inQuotes = false

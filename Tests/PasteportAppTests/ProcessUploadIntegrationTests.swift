@@ -160,6 +160,26 @@ final class ProcessUploadIntegrationTests: XCTestCase {
         XCTAssertLessThan(elapsed, 4.0)
     }
 
+    func testMissingExecutableFailsPromptlyWithoutHanging() async {
+        let runner = ProcessCommandRunner()
+        let spec = CommandSpec(
+            executable: sandbox.appendingPathComponent("does-not-exist").path,
+            arguments: ["--", "example-host"],
+            stdinData: Data("ignored".utf8),
+            timeout: 5.0
+        )
+        let start = Date()
+        do {
+            _ = try await runner.run(spec, onProgress: nil)
+            XCTFail("Expected launch error for missing executable")
+        } catch let error as PasteportError {
+            XCTAssertEqual(error.stage, .sshConnection)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2.0)
+    }
+
     private func writeExecutable(at url: URL, body: String) throws {
         try Data(body.utf8).write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: url.path)

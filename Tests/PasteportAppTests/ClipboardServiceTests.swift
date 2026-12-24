@@ -142,11 +142,47 @@ final class ClipboardServiceTests: XCTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), "newer-user-copy")
     }
 
-    private func makeTestBitmap() -> NSBitmapImageRep {
+    func testLargeImageThumbnailIsCappedAndKeepsFullDimensions() throws {
+        let rep = makeTestBitmap(width: 640, height: 320)
+        let png = rep.representation(using: .png, properties: [:])!
+        pasteboard.setData(png, forType: .png)
+
+        let preview = service.inspectPreview()
+        guard case .image(let desc) = preview.payload else {
+            return XCTFail("Expected image payload")
+        }
+        XCTAssertEqual(desc.width, 640)
+        XCTAssertEqual(desc.height, 320)
+        guard let thumb = preview.thumbnail else {
+            return XCTFail("Expected thumbnail")
+        }
+        XCTAssertLessThanOrEqual(max(thumb.size.width, thumb.size.height), 128)
+        XCTAssertEqual(thumb.representations.first?.pixelsWide, 128)
+        XCTAssertEqual(thumb.representations.first?.pixelsHigh, 64)
+    }
+
+    func testCaptureAndStageSplitAPIForTIFF() throws {
+        let tiff = makeTestTIFFData()
+        pasteboard.setData(tiff, forType: .tiff)
+
+        let captured = try service.captureUploadInput()
+        guard case .tiff(_, let filename, _) = captured else {
+            return XCTFail("Expected captured TIFF payload")
+        }
+        XCTAssertTrue(filename.hasSuffix(".png"))
+
+        let batch = try service.stageCapturedInput(captured)
+        defer { batch.cleanup() }
+        let bytes = try Data(contentsOf: batch.items[0].localURL)
+        XCTAssertEqual(Array(bytes.prefix(8)), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        XCTAssertEqual(batch.totalBytes, Int64(bytes.count))
+    }
+
+    private func makeTestBitmap(width: Int = 8, height: Int = 8) -> NSBitmapImageRep {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
-            pixelsWide: 8,
-            pixelsHigh: 8,
+            pixelsWide: width,
+            pixelsHigh: height,
             bitsPerSample: 8,
             samplesPerPixel: 4,
             hasAlpha: true,
@@ -155,7 +191,7 @@ final class ClipboardServiceTests: XCTestCase {
             bytesPerRow: 0,
             bitsPerPixel: 0
         )!
-        rep.setColor(.systemBlue, atX: 2, y: 2)
+        rep.setColor(.systemBlue, atX: min(2, width - 1), y: min(2, height - 1))
         return rep
     }
 

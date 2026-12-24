@@ -12,10 +12,18 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     public func show() {
+        model.refreshSettingsSystemState()
         let win = ensureWindow()
         NSApp.activate(ignoringOtherApps: true)
         win.center()
         win.makeKeyAndOrderFront(nil)
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow, closing === window else { return }
+        closing.contentViewController = nil
+        closing.delegate = nil
+        window = nil
     }
 
     private func ensureWindow() -> NSWindow {

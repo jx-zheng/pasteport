@@ -38,19 +38,22 @@ public enum AccessibilityTyper {
         let source = CGEventSource(stateID: .hidSystemState)
         var index = 0
         while index < utf16.count {
-            let end = min(index + chunkSize, utf16.count)
-            var slice = Array(utf16[index..<end])
+            let count = min(chunkSize, utf16.count - index)
             guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                   let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
                 return false
             }
             keyDown.flags = []
             keyUp.flags = []
-            keyDown.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-            keyUp.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+            utf16.withUnsafeBufferPointer { buffer in
+                guard let base = buffer.baseAddress else { return }
+                let ptr = base.advanced(by: index)
+                keyDown.keyboardSetUnicodeString(stringLength: count, unicodeString: ptr)
+                keyUp.keyboardSetUnicodeString(stringLength: count, unicodeString: ptr)
+            }
             keyDown.post(tap: .cghidEventTap)
             keyUp.post(tap: .cghidEventTap)
-            index = end
+            index += count
             try? await Task.sleep(nanoseconds: 4_000_000)
         }
         return true
