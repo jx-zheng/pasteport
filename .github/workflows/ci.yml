@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build, Test, and Snapshot
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - name: Check out repository
