@@ -1,0 +1,97 @@
+name: Pasteport
+options:
+  bundleIdPrefix: com.kevinzheng
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  developmentLanguage: en
+settings:
+  SWIFT_VERSION: "5.0"
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+  SWIFT_STRICT_CONCURRENCY: minimal
+packages:
+  PasteportCore:
+    path: .
+targets:
+  Pasteport:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - Pasteport.entitlements
+    dependencies:
+      - package: PasteportCore
+        product: PasteportCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kevinzheng.pasteport
+        PRODUCT_NAME: Pasteport
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: App/Pasteport.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        CODE_SIGN_STYLE: Automatic
+        COMBINE_HIDPI_IMAGES: YES
+        ENABLE_TESTABILITY: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+        OTHER_LDFLAGS: ["-framework", "Carbon", "-framework", "ServiceManagement", "-framework", "ApplicationServices"]
+  PasteportCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Tests/PasteportCoreTests
+    dependencies:
+      - package: PasteportCore
+        product: PasteportCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.kevinzheng.pasteport.core-tests
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+        ENABLE_TESTABILITY: YES
+        CODE_SIGNING_ALLOWED: NO
+  PasteportAppTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Tests/PasteportAppTests
+      - path: App/Services/ClipboardService.swift
+      - path: App/Services/ProcessCommandRunner.swift
+      - path: App/Services/SettingsStore.swift
+      - path: App/Services/GlobalHotkeyManager.swift
+    dependencies:
+      - package: PasteportCore
+        product: PasteportCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.kevinzheng.pasteport.app-tests
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+        ENABLE_TESTABILITY: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: ["-framework", "Carbon", "-framework", "AppKit"]
+schemes:
+  Pasteport:
+    build:
+      targets:
+        Pasteport: all
+        PasteportCoreTests: [test]
+        PasteportAppTests: [test]
+    run:
+      config: Debug
+    test:
+      targets:
+        - PasteportCoreTests
+        - PasteportAppTests

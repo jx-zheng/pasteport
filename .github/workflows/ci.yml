@@ -1,0 +1,185 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test, and Snapshot
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Print runner environment
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          swift --version
+
+      - name: Run core Swift package tests
+        run: swift test
+
+      - name: Install XcodeGen if needed
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run core and app tests
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          xcodebuild test \
+            -project Pasteport.xcodeproj \
+            -scheme Pasteport \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            ENABLE_HARDENED_RUNTIME=NO \
+            | tee "$RUNNER_TEMP/logs/xcodebuild-test.log"
+
+      - name: Build Release app
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          xcodebuild \
+            -project Pasteport.xcodeproj \
+            -scheme Pasteport \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build \
+            | tee "$RUNNER_TEMP/logs/xcodebuild-release.log"
+
+      - name: Sign ad-hoc, verify LSUIElement, launch smoke test, and render snapshots
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Pasteport.app' -type d | head -1)"
+          test -d "$APP"
+          codesign --force --deep --sign - --entitlements App/Pasteport.entitlements "$APP"
+          codesign --verify --strict "$APP"
+
+          # Verify LSUIElement is enabled (menu-bar-only app, no Dock icon).
+          LS_UI="$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$APP/Contents/Info.plist")"
+          test "$LS_UI" = "true"
+
+          # Smoke-test launch and clean quit.
+          "$APP/Contents/MacOS/Pasteport" --smoke-test
+
+          # Launch as menu-bar app briefly and verify it stays alive and quits cleanly.
+          "$APP/Contents/MacOS/Pasteport" &
+          APP_PID=$!
+          sleep 3
+          kill -0 "$APP_PID"
+          kill "$APP_PID"
+          for _ in $(seq 1 20); do
+            kill -0 "$APP_PID" 2>/dev/null || break
+            sleep 0.25
+          done
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            kill -9 "$APP_PID" || true
+            echo "App did not exit cleanly after SIGTERM" >&2
+            exit 1
+          fi
+
+          # Render deterministic 2x offscreen snapshots.
+          mkdir -p "$RUNNER_TEMP/snap"
+          "$APP/Contents/MacOS/Pasteport" --snapshot "$RUNNER_TEMP/snap"
+          ls -lh "$RUNNER_TEMP/snap"
+          python3 - <<'PY'
+          import os, struct
+          from pathlib import Path
+
+          snap_dir = Path(os.environ["RUNNER_TEMP"]) / "snap"
+          expected = [
+              "panel-ready-dark.png",
+              "panel-ready-light.png",
+              "panel-uploading-dark.png",
+              "panel-uploading-light.png",
+              "panel-success-dark.png",
+              "panel-success-light.png",
+              "panel-error-dark.png",
+              "panel-error-light.png",
+              "settings-destinations-dark.png",
+              "settings-destinations-light.png",
+              "settings-general-dark.png",
+              "settings-general-light.png",
+          ]
+          missing = [name for name in expected if not (snap_dir / name).is_file()]
+          if missing:
+              raise SystemExit(f"Missing snapshots: {missing}")
+          for name in expected:
+              data = (snap_dir / name).read_bytes()
+              if len(data) < 2000:
+                  raise SystemExit(f"Snapshot {name} is unexpectedly small ({len(data)} bytes)")
+              if data[:8] != b"\x89PNG\r\n\x1a\n":
+                  raise SystemExit(f"Snapshot {name} is not a valid PNG")
+              w, h = struct.unpack(">II", data[16:24])
+              print(f"{name}: {w}x{h} px, {len(data)} bytes")
+              if w < 600 or h < 400:
+                  raise SystemExit(f"Snapshot {name} dimensions look too small for 2x: {w}x{h}")
+          PY
+
+      - name: Verify install script
+        env:
+          INSTALL_DIR: ${{ runner.temp }}/Applications
+          DERIVED_DATA: ${{ runner.temp }}/dd-install
+          NO_LAUNCH: "1"
+        run: |
+          set -euo pipefail
+          ./scripts/install.sh
+          test -d "$INSTALL_DIR/Pasteport.app"
+          codesign --verify --strict "$INSTALL_DIR/Pasteport.app"
+
+      - name: Zip Pasteport.app with ditto
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Pasteport.app' -type d | head -1)"
+          test -d "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/Pasteport-macOS-CI.zip"
+          ls -lh "$RUNNER_TEMP/Pasteport-macOS-CI.zip"
+
+      - name: Upload built app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pasteport-macOS-CI
+          path: ${{ runner.temp }}/Pasteport-macOS-CI.zip
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload snapshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pasteport-snapshots
+          path: ${{ runner.temp }}/snap
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Upload build and test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pasteport-logs
+          path: ${{ runner.temp }}/logs
+          retention-days: 7
+          if-no-files-found: warn
