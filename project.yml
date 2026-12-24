@@ -77,6 +77,7 @@ targets:
       - path: App/Services/ProcessCommandRunner.swift
       - path: App/Services/SettingsStore.swift
       - path: App/Services/GlobalHotkeyManager.swift
+      - path: App/MenuBar/PopoverHostingController.swift
     dependencies:
       - package: PasteportCore
         product: PasteportCore
@@ -88,7 +89,7 @@ targets:
         BUNDLE_LOADER: ""
         ENABLE_TESTABILITY: YES
         CODE_SIGNING_ALLOWED: NO
-        OTHER_LDFLAGS: ["-framework", "Carbon", "-framework", "AppKit", "-framework", "ImageIO"]
+        OTHER_LDFLAGS: ["-framework", "Carbon", "-framework", "AppKit", "-framework", "ImageIO", "-framework", "SwiftUI"]
 schemes:
   Pasteport:
     build:

@@ -2,6 +2,8 @@ import PasteportCore
 import SwiftUI
 
 public struct PanelView: View {
+    public static let panelWidth: CGFloat = 372
+
     @ObservedObject var model: PasteportModel
 
     public init(model: PasteportModel) {
@@ -22,7 +24,8 @@ public struct PanelView: View {
             footer
         }
         .padding(14)
-        .frame(width: 372)
+        .frame(width: Self.panelWidth)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -96,7 +99,7 @@ public struct PanelView: View {
                     set: { model.selectDestination($0) }
                 )) {
                     ForEach(model.enabledDestinations) { dest in
-                        Text("\(dest.name) (\(dest.host))").tag(dest.id)
+                        Text(dest.name == dest.host ? dest.name : "\(dest.name) (\(dest.host))").tag(dest.id)
                     }
                 }
                 .labelsHidden()

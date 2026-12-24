@@ -131,7 +131,7 @@ public final class ClipboardService {
                     let thumb = makeThumbnail(forFile: fileItems[0].url)
                     let note: String?
                     if let rejectedFolder {
-                        note = "Skipped folder '\(rejectedFolder)' (files only in v1)."
+                        note = "Skipped folder '\(rejectedFolder)' (files only)."
                     } else {
                         note = nil
                     }
@@ -147,7 +147,7 @@ public final class ClipboardService {
                     return ClipboardPreviewSnapshot(
                         payload: .unsupported,
                         thumbnail: nil,
-                        message: "Folders like '\(rejectedFolder)' aren't supported in v1. Copy one or more files or an image instead.",
+                        message: "Folders like '\(rejectedFolder)' aren't supported. Copy one or more files or an image instead.",
                         totalBytes: 0,
                         changeCount: changeCount
                     )
@@ -212,7 +212,7 @@ public final class ClipboardService {
             let message: String
             switch classified {
             case .plainTextOnly:
-                message = "Plain text isn't uploaded in v1. Copy an image or file from Finder first."
+                message = "Clipboard contains text. Copy an image or file from Finder to upload."
             case .empty:
                 message = "Your clipboard is empty. Copy an image or file from Finder first."
             default:
@@ -250,7 +250,7 @@ public final class ClipboardService {
                     throw PasteportError(
                         stage: .clipboard,
                         summary: "Folders aren't supported",
-                        detail: "'\(url.lastPathComponent)' is a folder. Copy individual files or an image in v1."
+                        detail: "'\(url.lastPathComponent)' is a folder. Copy individual files or an image instead."
                     )
                 }
                 let size = Self.fileSize(of: url)

@@ -43,7 +43,7 @@ Every screenshot is rendered offscreen at 2× with deterministic sample data (`e
 
 Behaviour details:
 
-- **Clipboard priority.** When you trigger an upload or open the panel, Pasteport checks the pasteboard in order: (1) Finder file URLs, (2) PNG image data, (3) TIFF image data (converted to PNG before upload). Plain text alone is not uploaded in v1 and returns a clear message.
+- **Clipboard priority.** When you trigger an upload or open the panel, Pasteport checks the pasteboard in order: (1) Finder file URLs, (2) PNG image data, (3) TIFF image data (converted to PNG before upload). Plain text alone is not uploaded and returns a clear message.
 - **Filenames.** Copied files keep sanitized versions of their original names and extensions (stripping control characters, path separators, leading dots, and leading `-`). Raw clipboard images are named `pasteport-YYYY-MM-DD-HHMMSS-<6-hex>.png`. Existing remote files are never silently overwritten; collisions receive `-1`, `-2`, and so on.
 - **Multiple files & escaping.** Escaped output modes (`Terminal-safe` and `Single-quoted`) join multiple remote paths with a single space rather than newlines, so pasting into an interactive shell or terminal agent will not submit a command early. `Raw` mode joins multiple paths with newlines.
 - **Clipboard changed mid-upload.** Pasteport records `NSPasteboard.changeCount` when starting an upload. If you copy something else before the upload finishes, it leaves your newer clipboard intact and shows a warning so you can copy the path from the panel or Recent Uploads.
@@ -154,14 +154,14 @@ docs/                      App icon and verified 2x README screenshots
 Verified on GitHub Actions `macos-26` (arm64, Xcode 26.6, Swift 6.3.3):
 
 - `PasteportCoreTests` (49 tests, 0 failures): destination validation and flag-injection checks, clipboard priority classification, image filename generation and sanitization, POSIX shell escaping and newline stripping for typing, conservative bounded `~/.ssh/config` alias parsing, SSH/SCP argv arrays and IPv6 bracketing, MOTD-tolerant marker parsing, error classification, upload pipeline orchestration with temp cleanup, SCP percentage parsing, hotkey validation, and settings persistence models.
-- `PasteportAppTests` (15 tests, 0 failures): isolated `NSPasteboard` priority order, multi-file materialization, folder rejection, PNG staging and cleanup, ImageIO thumbnail downscaling cap and TIFF-to-PNG streaming, split capture/stage API, plain-text/empty errors, `changeCount` write guard, `UserDefaults` persistence, and real `Foundation.Process` end-to-end runs against executable fake `ssh`/`scp` fixture scripts covering collision avoidance, host-key failure diagnostics, SCP failure cleanup, subprocess timeout termination, and prompt failure on missing executables.
+- `PasteportAppTests` (18 tests, 0 failures): isolated `NSPasteboard` priority order, multi-file materialization, folder rejection, PNG staging and cleanup, ImageIO thumbnail downscaling cap and TIFF-to-PNG streaming, split capture/stage API, plain-text/empty errors, user-facing copy free of draft version labels, `changeCount` write guard, `UserDefaults` persistence, live `NSPopover` downward expansion and top-edge pinning on initial open, resize, and reopen, and real `Foundation.Process` end-to-end runs against executable fake `ssh`/`scp` fixture scripts covering collision avoidance, host-key failure diagnostics, SCP failure cleanup, subprocess timeout termination, and prompt failure on missing executables.
 
 Real remote SSH uploads against a live host were not run in CI (no SSH keys or Tailscale credentials are stored in the repository).
 
 ## Limitations
 
-- Plain text alone is not uploaded in v1.
-- Folders copied in Finder are rejected in v1 (copy individual files or an image).
+- Plain text alone is not uploaded.
+- Folders copied in Finder are not supported (copy individual files or an image).
 - Password-only SSH hosts fail because `ssh`/`scp` run with `BatchMode=yes` and `NumberOfPasswordPrompts=0`.
 - The remote host is assumed to provide a POSIX `/bin/sh` with `mkdir`, `pwd -P`, `ln` (or `mv -n`), and `rm`.
 - When `scp` runs without a TTY, it does not emit percentage lines; Pasteport shows an indeterminate progress bar with elapsed time and Cancel.

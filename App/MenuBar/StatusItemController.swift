@@ -7,6 +7,7 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
     private let model: PasteportModel
     private let statusItem: NSStatusItem
     private let popover: NSPopover
+    private var anchorTopY: CGFloat?
     private var cancellable: AnyCancellable?
     private lazy var contextMenu: NSMenu = buildContextMenu()
 
@@ -51,6 +52,8 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
     public func popoverDidClose(_ notification: Notification) {
         // Release the SwiftUI hosting hierarchy and preview thumbnail while idle.
         popover.contentViewController = nil
+        popover.contentSize = .zero
+        anchorTopY = nil
         model.releasePreviewMemoryIfIdle()
     }
 
@@ -79,11 +82,29 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
     private func showPopover(from button: NSStatusBarButton) {
         // Read clipboard only when user explicitly opens the panel, and build view tree lazily.
         model.refreshClipboardPreview()
-        if popover.contentViewController == nil {
-            popover.contentViewController = NSHostingController(rootView: PanelView(model: model))
+        let hosting = PopoverHostingController(
+            rootView: PanelView(model: model),
+            fixedWidth: PanelView.panelWidth
+        )
+        hosting.onPreferredContentSizeChange = { [weak self, weak button] newSize in
+            guard let self else { return }
+            let screen = button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
+            PopoverSizing.resizeShownPopover(
+                self.popover,
+                to: newSize,
+                fixedWidth: PanelView.panelWidth,
+                pinnedTopY: self.anchorTopY,
+                screen: screen
+            )
         }
         NSApp.activate(ignoringOtherApps: true)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        anchorTopY = PopoverSizing.prepareAndShow(
+            popover: popover,
+            hostingController: hosting,
+            relativeTo: button.bounds,
+            of: button,
+            preferredEdge: .minY
+        )
     }
 
     private func buildContextMenu() -> NSMenu {

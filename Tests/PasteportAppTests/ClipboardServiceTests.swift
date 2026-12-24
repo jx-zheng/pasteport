@@ -179,6 +179,43 @@ final class ClipboardServiceTests: XCTestCase {
         XCTAssertEqual(batch.totalBytes, Int64(bytes.count))
     }
 
+    func testUserFacingMessagesContainNoV1Reference() throws {
+        // Empty clipboard
+        XCTAssertFalse((service.inspectPreview().message ?? "").localizedCaseInsensitiveContains("v1"))
+
+        // Plain text clipboard
+        pasteboard.clearContents()
+        pasteboard.setString("sample text", forType: .string)
+        let textMessage = service.inspectPreview().message ?? ""
+        XCTAssertFalse(textMessage.isEmpty)
+        XCTAssertFalse(textMessage.localizedCaseInsensitiveContains("v1"))
+
+        // Folder-only clipboard preview and upload error
+        let folder = tempDir.appendingPathComponent("folder-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([folder as NSURL])
+        let folderMessage = service.inspectPreview().message ?? ""
+        XCTAssertFalse(folderMessage.isEmpty)
+        XCTAssertFalse(folderMessage.localizedCaseInsensitiveContains("v1"))
+
+        XCTAssertThrowsError(try service.materializeForUpload()) { error in
+            guard let pp = error as? PasteportError else {
+                return XCTFail("Expected PasteportError")
+            }
+            XCTAssertFalse(pp.detail.localizedCaseInsensitiveContains("v1"))
+        }
+
+        // Mixed file + folder note
+        let file = tempDir.appendingPathComponent("note.txt")
+        try Data("hello".utf8).write(to: file)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([file as NSURL, folder as NSURL])
+        let mixedNote = service.inspectPreview().message ?? ""
+        XCTAssertFalse(mixedNote.isEmpty)
+        XCTAssertFalse(mixedNote.localizedCaseInsensitiveContains("v1"))
+    }
+
     private func makeTestBitmap(width: Int = 8, height: Int = 8) -> NSBitmapImageRep {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,

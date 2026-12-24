@@ -80,7 +80,7 @@ public enum ClipboardClassification {
     /// 2. PNG image data
     /// 3. TIFF image data (converted to PNG on upload)
     /// 4. Other convertible image data
-    /// 5. Plain text only (not uploaded in v1)
+    /// 5. Plain text only (not uploaded)
     /// 6. Empty or unsupported
     public static func classify(
         files: [LocalFileItem],
