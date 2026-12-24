@@ -222,7 +222,13 @@ def draw_full_master() -> Image.Image:
     ad.rounded_rectangle((376 * u, shaft_y0, 568 * u, shaft_y1), radius=22 * u, fill=255)
     head_pts = [(550 * u, 434 * u), (650 * u, 514 * u), (550 * u, 594 * u)]
     ad.polygon(head_pts, fill=255)
-    ad.line(head_pts + [head_pts[0]], fill=255, width=int(round(18 * u)), joint="curve")
+    stroke_w = int(round(18 * u))
+    ad.line(head_pts + [head_pts[0]], fill=255, width=stroke_w, joint="curve")
+    # Pillow's "curve" joint leaves a spike at each corner. Round the joins
+    # so the arrowhead corners stay smooth, matching the approved icon.
+    join_r = stroke_w / 2.0
+    for hx, hy in head_pts:
+        ad.ellipse((hx - join_r, hy - join_r, hx + join_r, hy + join_r), fill=255)
 
     arrow_shadow = drop_shadow_from_alpha(arrow_mask, dy=7 * u, blur=10 * u, opacity=0.28)
     canvas = Image.alpha_composite(canvas, arrow_shadow)
