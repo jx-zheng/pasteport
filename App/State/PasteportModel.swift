@@ -53,14 +53,14 @@ public final class PasteportModel: ObservableObject {
         clipboardService: ClipboardService = ClipboardService(),
         pipeline: UploadPipeline = UploadPipeline(runner: ProcessCommandRunner()),
         hotkeyManager: GlobalHotkeyManager = GlobalHotkeyManager(),
-        hud: StatusHUDController = StatusHUDController(),
+        hud: StatusHUDController? = nil,
         interactive: Bool = true
     ) {
         self.settingsStore = settingsStore
         self.clipboardService = clipboardService
         self.pipeline = pipeline
         self.hotkeyManager = hotkeyManager
-        self.hud = hud
+        self.hud = hud ?? StatusHUDController()
         self.isInteractive = interactive
         let loaded = settingsStore.load()
         self.settings = loaded

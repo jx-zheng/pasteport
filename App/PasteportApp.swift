@@ -2,10 +2,11 @@ import AppKit
 import Foundation
 import PasteportCore
 
-private let appDelegate = AppDelegate()
-
 @main
 struct PasteportMain {
+    @MainActor private static let appDelegate = AppDelegate()
+
+    @MainActor
     static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)

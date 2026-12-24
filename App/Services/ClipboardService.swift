@@ -3,7 +3,7 @@ import Foundation
 import PasteportCore
 import UniformTypeIdentifiers
 
-public struct ClipboardPreviewSnapshot: Sendable {
+public struct ClipboardPreviewSnapshot {
     public let payload: ClipboardPayloadKind
     public let thumbnail: NSImage?
     public let message: String?
