@@ -157,8 +157,9 @@ final class ClipboardServiceTests: XCTestCase {
             return XCTFail("Expected thumbnail")
         }
         XCTAssertLessThanOrEqual(max(thumb.size.width, thumb.size.height), 128)
-        XCTAssertEqual(thumb.representations.first?.pixelsWide, 128)
-        XCTAssertEqual(thumb.representations.first?.pixelsHigh, 64)
+        let cgThumb = thumb.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        XCTAssertEqual(cgThumb?.width, 128)
+        XCTAssertEqual(cgThumb?.height, 64)
     }
 
     func testCaptureAndStageSplitAPIForTIFF() throws {
@@ -171,7 +172,7 @@ final class ClipboardServiceTests: XCTestCase {
         }
         XCTAssertTrue(filename.hasSuffix(".png"))
 
-        let batch = try service.stageCapturedInput(captured)
+        let batch = try ClipboardService.stageCapturedInput(captured)
         defer { batch.cleanup() }
         let bytes = try Data(contentsOf: batch.items[0].localURL)
         XCTAssertEqual(Array(bytes.prefix(8)), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])

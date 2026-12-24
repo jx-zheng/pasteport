@@ -48,7 +48,7 @@ public enum FilenameGenerator {
             let value = UInt32.random(in: 0...0xFFFFFF)
             for shift in stride(from: 20, through: 0, by: -4) {
                 let nibble = Int((value >> shift) & 0xF)
-                out.append(Character(UnicodeScalar(hexDigits[nibble])))
+                out.unicodeScalars.append(UnicodeScalar(hexDigits[nibble]))
             }
         }
         out.append(".png")
@@ -59,15 +59,19 @@ public enum FilenameGenerator {
     public static func makeTempRemoteName(token: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()) -> String {
         var safe = String()
         safe.reserveCapacity(min(32, token.count))
+        var count = 0
         for scalar in token.unicodeScalars {
-            if safe.count == 32 { break }
+            if count == 32 { break }
             let v = scalar.value
             if v >= 0x30 && v <= 0x39 {
                 safe.unicodeScalars.append(scalar)
+                count += 1
             } else if v >= 0x61 && v <= 0x7A {
                 safe.unicodeScalars.append(scalar)
+                count += 1
             } else if v >= 0x41 && v <= 0x5A, let lower = UnicodeScalar(v + 32) {
                 safe.unicodeScalars.append(lower)
+                count += 1
             }
         }
         let trimmed = safe.isEmpty ? "upload" : safe
@@ -101,19 +105,16 @@ public enum FilenameGenerator {
 
         // Single pass: strip control chars, replace ':', collapse whitespace runs, trim ends.
         var result = String()
-        result.reserveCapacity(scalars.distance(from: start, to: end))
+        result.reserveCapacity(raw.utf8.distance(from: start, to: end))
         var pendingSpace = false
         var idx = start
         while idx < end {
             let s = scalars[idx]
             idx = scalars.index(after: idx)
             if s.value < 0x20 || s.value == 0x7F {
-                if s == "\n" || s == "\r" || s == "\t" {
-                    if !result.isEmpty { pendingSpace = true }
-                }
                 continue
             }
-            if CharacterSet.whitespacesAndNewlines.contains(s) {
+            if s == " " || (s.value >= 0x80 && s.properties.isWhitespace) {
                 if !result.isEmpty {
                     pendingSpace = true
                 }

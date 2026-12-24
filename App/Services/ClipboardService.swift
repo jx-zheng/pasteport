@@ -39,11 +39,12 @@ public enum CapturedClipboardInput: Sendable {
     }
 }
 
-public final class MaterializedUploadBatch {
+public final class MaterializedUploadBatch: @unchecked Sendable {
     public let items: [UploadInputItem]
     public let sourceChangeCount: Int
     public let totalBytes: Int64
     private let tempDirectory: URL?
+    private let lock = NSLock()
     private var cleanedUp = false
 
     init(
@@ -59,10 +60,18 @@ public final class MaterializedUploadBatch {
     }
 
     public func cleanup() {
-        guard !cleanedUp else { return }
-        cleanedUp = true
-        if let tempDirectory {
-            try? FileManager.default.removeItem(at: tempDirectory)
+        let directoryToRemove: URL?
+        lock.lock()
+        if cleanedUp {
+            directoryToRemove = nil
+        } else {
+            cleanedUp = true
+            directoryToRemove = tempDirectory
+        }
+        lock.unlock()
+
+        if let directoryToRemove {
+            try? FileManager.default.removeItem(at: directoryToRemove)
         }
     }
 
@@ -114,7 +123,7 @@ public final class ClipboardService {
                         rejectedFolder = url.lastPathComponent
                         continue
                     }
-                    let size = fileSize(of: url)
+                    let size = Self.fileSize(of: url)
                     total += size
                     fileItems.append(LocalFileItem(url: url, sizeBytes: size))
                 }
@@ -244,7 +253,7 @@ public final class ClipboardService {
                         detail: "'\(url.lastPathComponent)' is a folder. Copy individual files or an image in v1."
                     )
                 }
-                let size = fileSize(of: url)
+                let size = Self.fileSize(of: url)
                 let sanitized = FilenameGenerator.sanitizeFilename(url.lastPathComponent)
                 uploadItems.append(UploadInputItem(localURL: url, desiredFilename: sanitized, sizeBytes: size))
                 total += size
@@ -284,10 +293,14 @@ public final class ClipboardService {
         )
     }
 
-    /// Stages captured clipboard bytes to disk safely (suitable for background threads).
+    /// Stages captured clipboard bytes to disk safely (suitable for background threads without
+    /// constructing `ClipboardService` or touching `NSPasteboard.general`).
     /// TIFF payloads are streamed directly to a PNG file via ImageIO without holding a second
     /// full-size encoded Data buffer or NSBitmapImageRep in memory.
-    public func stageCapturedInput(_ input: CapturedClipboardInput) throws -> MaterializedUploadBatch {
+    public static func stageCapturedInput(
+        _ input: CapturedClipboardInput,
+        fileManager: FileManager = .default
+    ) throws -> MaterializedUploadBatch {
         try autoreleasepool {
             switch input {
             case .files(let items, let changeCount, let totalBytes):
@@ -298,16 +311,20 @@ public final class ClipboardService {
                     tempDirectory: nil
                 )
             case .png(let pngData, let filename, let changeCount):
-                return try writeTempImage(pngData: pngData, filename: filename, changeCount: changeCount)
+                return try writeTempImage(pngData: pngData, filename: filename, changeCount: changeCount, fileManager: fileManager)
             case .tiff(let tiffData, let filename, let changeCount):
-                return try streamTIFFAsTempPNG(tiffData: tiffData, filename: filename, changeCount: changeCount)
+                return try streamTIFFAsTempPNG(tiffData: tiffData, filename: filename, changeCount: changeCount, fileManager: fileManager)
             }
         }
     }
 
+    public func stageCapturedInput(_ input: CapturedClipboardInput) throws -> MaterializedUploadBatch {
+        try Self.stageCapturedInput(input, fileManager: fileManager)
+    }
+
     public func materializeForUpload() throws -> MaterializedUploadBatch {
         let input = try captureUploadInput()
-        return try stageCapturedInput(input)
+        return try Self.stageCapturedInput(input, fileManager: fileManager)
     }
 
     /// Writes the remote path back to the clipboard unless the user copied something else mid-upload.
@@ -320,7 +337,7 @@ public final class ClipboardService {
         return .copied
     }
 
-    private func makePrivateTempDirectory() throws -> URL {
+    private static func makePrivateTempDirectory(fileManager: FileManager) throws -> URL {
         let tempDir = fileManager.temporaryDirectory
             .appendingPathComponent("Pasteport-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(
@@ -331,8 +348,13 @@ public final class ClipboardService {
         return tempDir
     }
 
-    private func writeTempImage(pngData: Data, filename: String, changeCount: Int) throws -> MaterializedUploadBatch {
-        let tempDir = try makePrivateTempDirectory()
+    private static func writeTempImage(
+        pngData: Data,
+        filename: String,
+        changeCount: Int,
+        fileManager: FileManager
+    ) throws -> MaterializedUploadBatch {
+        let tempDir = try makePrivateTempDirectory(fileManager: fileManager)
         do {
             let fileURL = tempDir.appendingPathComponent(filename, isDirectory: false)
             try pngData.write(to: fileURL, options: [.atomic])
@@ -354,7 +376,12 @@ public final class ClipboardService {
         }
     }
 
-    private func streamTIFFAsTempPNG(tiffData: Data, filename: String, changeCount: Int) throws -> MaterializedUploadBatch {
+    private static func streamTIFFAsTempPNG(
+        tiffData: Data,
+        filename: String,
+        changeCount: Int,
+        fileManager: FileManager
+    ) throws -> MaterializedUploadBatch {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(tiffData as CFData, sourceOptions),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions) else {
@@ -365,7 +392,7 @@ public final class ClipboardService {
             )
         }
 
-        let tempDir = try makePrivateTempDirectory()
+        let tempDir = try makePrivateTempDirectory(fileManager: fileManager)
         let fileURL = tempDir.appendingPathComponent(filename, isDirectory: false)
         guard let destination = CGImageDestinationCreateWithURL(
             fileURL as CFURL,
@@ -412,7 +439,7 @@ public final class ClipboardService {
         return objects.filter(\.isFileURL)
     }
 
-    private func fileSize(of url: URL) -> Int64 {
+    private static func fileSize(of url: URL) -> Int64 {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey])
         return Int64(values?.fileSize ?? 0)
     }

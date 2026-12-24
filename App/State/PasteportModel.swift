@@ -24,8 +24,8 @@ public final class PasteportModel: ObservableObject {
     @Published public var phase: PanelPhase = .idle
     @Published public var statusGlyphState: StatusGlyphState = .idle
     @Published public var hotkeyStatus: HotkeyRegistrationStatus = .disabled
-    @Published public var launchAtLoginState: LaunchAtLoginState = LaunchAtLoginManager.currentState()
-    @Published public var accessibilityTrusted: Bool = AccessibilityTyper.isTrusted()
+    @Published public var launchAtLoginState: LaunchAtLoginState = LaunchAtLoginState(isEnabled: false, statusDescription: "Off")
+    @Published public var accessibilityTrusted: Bool = false
     @Published public var testStates: [UUID: ConnectionTestState] = [:]
     @Published public var copiedRecentID: UUID?
     @Published public var copiedLastResult = false
@@ -47,7 +47,7 @@ public final class PasteportModel: ObservableObject {
     private var activeBatch: MaterializedUploadBatch?
     private var glyphResetWork: DispatchWorkItem?
     private var lastInspectedChangeCount: Int?
-    private var progressThrottle = ProgressThrottle()
+    private let progressThrottle = ProgressThrottle()
     private var isInteractive: Bool
 
     public init(
@@ -322,7 +322,7 @@ public final class PasteportModel: ObservableObject {
         uploadTask?.cancel()
         uploadTask = Task { [weak self] in
             let stagedResult: Result<MaterializedUploadBatch, Error> = await Task.detached(priority: .userInitiated) {
-                Result { try ClipboardService().stageCapturedInput(captured) }
+                Result { try ClipboardService.stageCapturedInput(captured) }
             }.value
 
             guard let self else {
@@ -409,14 +409,15 @@ public final class PasteportModel: ObservableObject {
                 self.uploadTask = nil
             }
             do {
+                let throttle = self.progressThrottle
                 let result = try await self.pipeline.upload(
                     items: batch.items,
                     destination: destination,
                     escapingMode: escapingMode
                 ) { [weak self] update in
+                    guard throttle.shouldEmit(update) else { return }
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        guard self.progressThrottle.shouldEmit(update) else { return }
                         if case .uploading = self.phase {
                             self.phase = .uploading(
                                 stage: update.stage,
@@ -714,19 +715,24 @@ public final class PasteportModel: ObservableObject {
     }
 }
 
-private struct ProgressThrottle {
+private final class ProgressThrottle: @unchecked Sendable {
+    private let lock = NSLock()
     private var lastStage: UploadStage?
     private var lastFileIndex: Int?
     private var lastPercentBucket: Int?
 
-    mutating func reset() {
+    func reset() {
+        lock.lock()
         lastStage = nil
         lastFileIndex = nil
         lastPercentBucket = nil
+        lock.unlock()
     }
 
-    mutating func shouldEmit(_ update: UploadProgressUpdate) -> Bool {
+    func shouldEmit(_ update: UploadProgressUpdate) -> Bool {
         let bucket = update.fraction.map { min(100, max(0, Int(($0 * 100.0).rounded(.down)))) }
+        lock.lock()
+        defer { lock.unlock() }
         if lastStage == update.stage && lastFileIndex == update.fileIndex && lastPercentBucket == bucket {
             return false
         }

@@ -37,11 +37,18 @@ private final class RunControlState: @unchecked Sendable {
     private var didCancel = false
     private var didResume = false
     private var didLaunch = false
+    private var didFinish = false
+    private var didCloseChildWritePipes = false
+    private var timeoutWork: DispatchWorkItem?
+    private var killWork: DispatchWorkItem?
 
-    func markLaunched() {
+    /// Marks the child as launched and returns whether cancellation fired during launch.
+    func markLaunched() -> Bool {
         lock.lock()
         didLaunch = true
+        let shouldCancel = didCancel
         lock.unlock()
+        return shouldCancel
     }
 
     func hasLaunched() -> Bool {
@@ -53,7 +60,7 @@ private final class RunControlState: @unchecked Sendable {
     func markTimeout() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !didTimeout && !didCancel else { return false }
+        guard !didTimeout && !didCancel && !didFinish else { return false }
         didTimeout = true
         return true
     }
@@ -61,9 +68,66 @@ private final class RunControlState: @unchecked Sendable {
     func markCancelled() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !didCancel else { return false }
+        guard !didCancel && !didFinish else { return false }
         didCancel = true
         return true
+    }
+
+    func claimChildWritePipesClose() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !didCloseChildWritePipes else { return false }
+        didCloseChildWritePipes = true
+        return true
+    }
+
+    func setTimeoutWork(_ work: DispatchWorkItem) {
+        let cancelIncoming: Bool
+        let previous: DispatchWorkItem?
+        lock.lock()
+        if didFinish {
+            cancelIncoming = true
+            previous = nil
+        } else {
+            cancelIncoming = false
+            previous = timeoutWork
+            timeoutWork = work
+        }
+        lock.unlock()
+        previous?.cancel()
+        if cancelIncoming {
+            work.cancel()
+        }
+    }
+
+    func setKillWork(_ work: DispatchWorkItem) {
+        let cancelIncoming: Bool
+        let previous: DispatchWorkItem?
+        lock.lock()
+        if didFinish {
+            cancelIncoming = true
+            previous = nil
+        } else {
+            cancelIncoming = false
+            previous = killWork
+            killWork = work
+        }
+        lock.unlock()
+        previous?.cancel()
+        if cancelIncoming {
+            work.cancel()
+        }
+    }
+
+    func markFinishedAndTakeWorkItems() -> (DispatchWorkItem?, DispatchWorkItem?) {
+        lock.lock()
+        didFinish = true
+        let t = timeoutWork
+        let k = killWork
+        timeoutWork = nil
+        killWork = nil
+        lock.unlock()
+        return (t, k)
     }
 
     func snapshotFlags() -> (timedOut: Bool, cancelled: Bool) {
@@ -108,8 +172,13 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
         let stdoutBuffer = BoundedOutputBuffer()
         let stderrBuffer = BoundedOutputBuffer()
         let control = RunControlState()
-        let timeoutWorkRef = Box<DispatchWorkItem?>(nil)
-        let killWorkRef = Box<DispatchWorkItem?>(nil)
+
+        let closeChildWritePipes: @Sendable () -> Void = {
+            guard control.claimChildWritePipesClose() else { return }
+            try? stdoutPipe.fileHandleForWriting.close()
+            try? stderrPipe.fileHandleForWriting.close()
+            try? stdinPipe?.fileHandleForReading.close()
+        }
 
         let terminateProcess: @Sendable () -> Void = {
             guard control.hasLaunched(), process.isRunning else { return }
@@ -121,8 +190,7 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
                         kill(pid, SIGKILL)
                     }
                 }
-                killWorkRef.value?.cancel()
-                killWorkRef.value = killWork
+                control.setKillWork(killWork)
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8, execute: killWork)
             }
         }
@@ -136,7 +204,7 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
                         return
                     }
                     stdoutBuffer.append(chunk)
-                    if let onProgress {
+                    if let onProgress, chunk.contains(0x25) {
                         let text = String(decoding: chunk, as: UTF8.self)
                         if let fraction = SCPProgressParser.parseFraction(from: text) {
                             onProgress(fraction)
@@ -151,7 +219,7 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
                         return
                     }
                     stderrBuffer.append(chunk)
-                    if let onProgress {
+                    if let onProgress, chunk.contains(0x25) {
                         let text = String(decoding: chunk, as: UTF8.self)
                         if let fraction = SCPProgressParser.parseFraction(from: text) {
                             onProgress(fraction)
@@ -159,14 +227,15 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
                     }
                 }
 
-                let finish: @Sendable (Result<CommandResult, Error>) -> Void = { outcome in
-                    timeoutWorkRef.value?.cancel()
-                    timeoutWorkRef.value = nil
-                    killWorkRef.value?.cancel()
-                    killWorkRef.value = nil
+                let finish: @Sendable (Result<CommandResult, Error>, Bool) -> Void = { outcome, didLaunch in
+                    let (timeoutWork, killWork) = control.markFinishedAndTakeWorkItems()
+                    timeoutWork?.cancel()
+                    killWork?.cancel()
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
-                    if control.hasLaunched() {
+                    // Guarantee parent write ends are closed before readToEnd() so EOF is never blocked.
+                    closeChildWritePipes()
+                    if didLaunch {
                         if let remainingOut = try? stdoutPipe.fileHandleForReading.readToEnd(), !remainingOut.isEmpty {
                             stdoutBuffer.append(remainingOut)
                         }
@@ -174,9 +243,6 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
                             stderrBuffer.append(remainingErr)
                         }
                     } else {
-                        try? stdoutPipe.fileHandleForWriting.close()
-                        try? stderrPipe.fileHandleForWriting.close()
-                        try? stdinPipe?.fileHandleForReading.close()
                         try? stdinPipe?.fileHandleForWriting.close()
                     }
                     try? stdoutPipe.fileHandleForReading.close()
@@ -198,27 +264,27 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
                         stderr: stderrBuffer.stringValue(),
                         timedOut: flags.timedOut,
                         cancelled: flags.cancelled
-                    )))
+                    )), true)
                 }
 
                 do {
                     if Task.isCancelled {
                         _ = control.markCancelled()
-                        finish(.success(CommandResult(exitCode: -1, stdout: "", stderr: "", timedOut: false, cancelled: true)))
+                        finish(.success(CommandResult(exitCode: -1, stdout: "", stderr: "", timedOut: false, cancelled: true)), false)
                         return
                     }
                     try process.run()
-                    control.markLaunched()
                     // Immediately release parent's copies of child pipe ends to guarantee EOF and avoid FD leaks.
-                    try? stdoutPipe.fileHandleForWriting.close()
-                    try? stderrPipe.fileHandleForWriting.close()
-                    try? stdinPipe?.fileHandleForReading.close()
+                    closeChildWritePipes()
+                    if control.markLaunched() {
+                        terminateProcess()
+                    }
                 } catch {
                     finish(.failure(PasteportError(
                         stage: .sshConnection,
                         summary: "Could not launch subprocess",
                         detail: "Failed to run \(spec.executable): \(error.localizedDescription)"
-                    )))
+                    )), false)
                     return
                 }
 
@@ -236,7 +302,7 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
                             terminateProcess()
                         }
                     }
-                    timeoutWorkRef.value = work
+                    control.setTimeoutWork(work)
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + spec.timeout, execute: work)
                 }
             }
@@ -246,9 +312,4 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
             }
         }
     }
-}
-
-private final class Box<T>: @unchecked Sendable {
-    var value: T
-    init(_ value: T) { self.value = value }
 }
