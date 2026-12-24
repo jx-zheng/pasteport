@@ -532,7 +532,7 @@ public final class PasteportModel: ObservableObject {
         )
 
         model.hotkeyStatus = .registered(.defaultUpload)
-        model.launchAtLoginState = LaunchAtLoginState(isEnabled: true, statusDescription: "Enabled")
+        model.launchAtLoginState = LaunchAtLoginState(isEnabled: false, statusDescription: "Off")
         model.accessibilityTrusted = false
         model.testStates = [destA.id: .succeeded]
 

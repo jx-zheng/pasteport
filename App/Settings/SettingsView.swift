@@ -101,6 +101,7 @@ public struct SettingsView: View {
                 }
                 .controlSize(.small)
                 .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.17, green: 0.42, blue: 0.94))
             }
 
             if model.settings.destinations.isEmpty {

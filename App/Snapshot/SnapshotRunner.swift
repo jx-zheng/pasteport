@@ -32,7 +32,6 @@ public enum SnapshotRunner {
                     PanelView(model: model)
                         .environment(\.colorScheme, scheme)
                         .environment(\.controlActiveState, .key)
-                        .tint(Color(red: 0.16, green: 0.45, blue: 0.96))
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -72,7 +71,6 @@ public enum SnapshotRunner {
                         SettingsView(model: settingsModel, initialTab: tab)
                             .environment(\.colorScheme, scheme)
                             .environment(\.controlActiveState, .key)
-                            .tint(Color(red: 0.16, green: 0.45, blue: 0.96))
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(

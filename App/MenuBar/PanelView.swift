@@ -225,6 +225,7 @@ public struct PanelView: View {
                 .padding(.vertical, 3)
             }
             .buttonStyle(.borderedProminent)
+            .tint(Color(red: 0.17, green: 0.42, blue: 0.94))
             .controlSize(.large)
             .disabled(!canUpload)
 
@@ -272,9 +273,11 @@ public struct PanelView: View {
                 if let fraction {
                     ProgressView(value: fraction, total: 1.0)
                         .progressViewStyle(.linear)
+                        .tint(Color(red: 0.17, green: 0.42, blue: 0.94))
                 } else {
                     ProgressView()
                         .progressViewStyle(.linear)
+                        .tint(Color(red: 0.17, green: 0.42, blue: 0.94))
                 }
                 HStack {
                     Text(filename)
@@ -370,10 +373,12 @@ public struct PanelView: View {
                     if model.selectedDestination != nil {
                         Button("Retry") { model.triggerUploadFromPanel() }
                             .buttonStyle(.borderedProminent)
+                            .tint(Color(red: 0.17, green: 0.42, blue: 0.94))
                             .controlSize(.small)
                     } else {
                         Button("Open Settings") { model.onOpenSettings?() }
                             .buttonStyle(.borderedProminent)
+                            .tint(Color(red: 0.17, green: 0.42, blue: 0.94))
                             .controlSize(.small)
                     }
                 }
