@@ -78,7 +78,7 @@ xcodebuild test \
 
 ### CI artifact
 
-`.github/workflows/ci.yml` runs on standard hosted Apple-silicon `macos-15` runners with no Apple ID, signing certificate, SSH keys, or secrets. It zips the unsigned/ad-hoc-signed `Pasteport.app` with `ditto` as the `Pasteport-macOS-CI` workflow artifact (7-day retention). That artifact is a CI build, not a notarized release.
+`.github/workflows/ci.yml` runs on standard hosted Apple-silicon `macos-26` runners with no Apple ID, signing certificate, SSH keys, or secrets. It zips the unsigned/ad-hoc-signed `Pasteport.app` with `ditto` as the `Pasteport-macOS-CI` workflow artifact (7-day retention). That artifact is a CI build, not a notarized release.
 
 ### Regenerating icon and screenshots
 

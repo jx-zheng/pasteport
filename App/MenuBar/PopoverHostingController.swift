@@ -9,7 +9,6 @@ public final class PopoverHostingController<Content: View>: NSHostingController<
     public var onPreferredContentSizeChange: ((NSSize) -> Void)?
 
     private var lastReportedSize: NSSize = .zero
-    private var isReportingSize = false
 
     public init(rootView: Content, fixedWidth: CGFloat) {
         self.fixedWidth = fixedWidth
@@ -23,8 +22,9 @@ public final class PopoverHostingController<Content: View>: NSHostingController<
     }
 
     public func measuredSize(maxHeight: CGFloat? = nil) -> NSSize {
-        let fitted = sizeThatFits(in: CGSize(width: fixedWidth, height: CGFloat.greatestFiniteMagnitude))
-        var height = ceil(max(fitted.height, 80))
+        let fitted = sizeThatFits(in: CGSize(width: fixedWidth, height: 10_000))
+        let safeHeight = fitted.height.isFinite ? fitted.height : 80
+        var height = ceil(max(safeHeight, 80))
         if let maxHeight, maxHeight > 0 {
             height = min(height, floor(maxHeight))
         }
@@ -43,16 +43,18 @@ public final class PopoverHostingController<Content: View>: NSHostingController<
     }
 
     private func reportSizeIfNeeded(_ rawSize: NSSize) {
-        guard !isReportingSize, rawSize.height > 1 else { return }
+        guard rawSize.height.isFinite, rawSize.height > 1 else { return }
         let target = NSSize(width: fixedWidth, height: ceil(max(rawSize.height, 80)))
         guard abs(target.width - lastReportedSize.width) > 0.5
             || abs(target.height - lastReportedSize.height) > 0.5 else {
             return
         }
-        isReportingSize = true
-        defer { isReportingSize = false }
         lastReportedSize = target
-        onPreferredContentSizeChange?(target)
+        // Defer popover/window frame adjustment until after viewDidLayout finishes.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.lastReportedSize == target else { return }
+            self.onPreferredContentSizeChange?(target)
+        }
     }
 }
 
@@ -75,9 +77,9 @@ public enum PopoverSizing {
         let maxHeight = maxPopoverHeight(for: screen)
         let initialSize = hostingController.measuredSize(maxHeight: maxHeight)
 
+        popover.contentViewController = hostingController
         hostingController.preferredContentSize = initialSize
         popover.contentSize = initialSize
-        popover.contentViewController = hostingController
         popover.show(relativeTo: positioningRect, of: positioningView, preferredEdge: preferredEdge)
 
         guard let popWindow = popover.contentViewController?.view.window else {
